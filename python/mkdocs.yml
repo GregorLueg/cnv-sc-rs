@@ -8,26 +8,33 @@ copyright: MIT licensed
 
 theme:
   name: material
+  font: false
   features:
-    - navigation.sections
+    - navigation.tabs
+    - navigation.tabs.sticky
     - navigation.top
+    - navigation.tracking
     - content.code.copy
+    - content.action.edit
     - toc.follow
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: indigo
-      accent: indigo
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-night
         name: Dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: indigo
-      accent: indigo
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-sunny
         name: Light mode
+
+extra_css:
+  - stylesheets/pkgdown.css
 
 nav:
   - Home: index.md
@@ -37,10 +44,14 @@ nav:
 
 markdown_extensions:
   - admonition
+  - attr_list
+  - md_in_html
   - tables
   - toc:
       permalink: true
-  - pymdownx.highlight
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
   - pymdownx.inlinehilite
   - pymdownx.superfences
 
@@ -54,12 +65,16 @@ plugins:
           options:
             docstring_style: google
             docstring_section_style: table
+            merge_init_into_class: true
             separate_signature: true
             show_signature_annotations: true
+            signature_crossrefs: true
             members_order: source
             show_root_heading: true
             show_root_full_path: false
             show_source: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
             heading_level: 2
             filters: ["!^_"]
 

@@ -1,9 +1,19 @@
+[![CI](https://github.com/GregorLueg/cnv-sc-rs/actions/workflows/test.yml/badge.svg)](https://github.com/GregorLueg/cnv-sc-rs/actions/workflows/test.yml)
+[![Python tests](https://github.com/GregorLueg/cnv-sc-rs/actions/workflows/python-test.yml/badge.svg)](https://github.com/GregorLueg/cnv-sc-rs/actions/workflows/python-test.yml)
+[![Crates.io](https://img.shields.io/crates/v/cnv-sc-rs.svg)](https://crates.io/crates/cnv-sc-rs)
+[![docs.rs](https://img.shields.io/docsrs/cnv-sc-rs)](https://docs.rs/cnv-sc-rs)
+[![PyPI](https://img.shields.io/pypi/v/cnv-sc-rs.svg)](https://pypi.org/project/cnv-sc-rs/)
+[![Docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://gregorlueg.github.io/cnv-sc-rs/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
 # cnv-sc-rs
 
 Copy number inference from single-cell expression. A Rust port of the
 expression path of [numbat](https://github.com/kharchenkolab/numbat) and its
 numerics package hahmmr (Gao et al., *Nature Biotechnology* 41, 417-426, 2023),
-both MIT.
+both MIT. There's a Python wrapper on
+[PyPI](https://pypi.org/project/cnv-sc-rs/) (`cnv-sc-rs`), documented
+[here](https://gregorlueg.github.io/cnv-sc-rs/).
 
 ## What it does
 
@@ -26,8 +36,8 @@ full list, with numbat file and line for every piece.
   neu/amp/del for now (SPEC 11, D5).
 - No clone phylogeny. Tier 2. Until then the clone posterior runs over leaf
   genotypes (D8).
-- No GPU path. On 10 threads the per-cell stage runs at 0.3 ms per cell, so
-  there is nothing yet for a GPU to win.
+- No GPU path. On 10 threads the per-cell stage runs at about 0.15 ms per
+  cell, so there is nothing yet for a GPU to win.
 
 ## Usage
 
@@ -80,24 +90,23 @@ to read cells `lo..hi` into your own buffers. The result doesn't depend on
 
 ## Performance
 
-Simulated data, Apple Silicon laptop, 10 threads, f32, 10k genes. Full
+Simulated data, 10k genes, Apple Silicon laptop, 10 threads, f32. Full
 numbers and the tuning measurements are in [PERFORMANCE](docs/PERFORMANCE.md).
 
-| cells | `run_cnv` total | peak heap above the input |
-|---|---|---|
-| 10k | 3.83 s | 58 MB |
-| 20k | 7.55 s | 103 MB |
-| 50k | 18.43 s | 204 MB |
+| cells | `run_cnv` total |
+|---|---|
+| 10k | 1.98 s |
+| 50k | 9.53 s |
 
-The per-cell posterior step is most of it. It went from 65.6 s to 3.0 s at 10k
-cells through a method-of-moments start and Chebyshev interpolants for small
-counts. numbat's own per-cell fit takes 1137 ms on one thread against 2.05 ms
-here.
+The per-cell posterior step is most of it. At 10k cells it went from 65.6 s
+to 1.49 s through a method-of-moments start, Chebyshev interpolants for small
+counts and SIMD quadrature. numbat's own per-cell fit takes 1137 ms on one
+thread, against 2.05 ms here before the Chebyshev and SIMD work.
 
-infercnvpy 0.6.1 on the same matrices takes 24.4 s, 48.1 s and 172.0 s in
-total. That isn't like for like: it has no HMM, segments or per-cell
-probabilities, and its `infercnv` step alone is faster than our whole run at
-20k and 50k (5.54 s and 7.17 s). It peaks at 1.95, 3.15 and 6.28 GB RSS.
+infercnvpy 0.6.1 on the same matrices takes 24.4 s at 10k and 172.0 s at 50k
+in total, peaking at 1.95 and 6.28 GB RSS. That isn't like for like: it has no
+HMM, segments or per-cell probabilities, and its `infercnv` step alone (7.17 s
+at 50k) still beats our whole run at that size.
 
 ```bash
 cargo bench --bench pipeline

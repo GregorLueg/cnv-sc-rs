@@ -10,7 +10,7 @@ only, no I/O. Inputs are plain slices: CSR counts (`u32`), per-gene
 chromosome and position, and a reference. No bixverse or store types.
 
 Tier 0 (current) is the inferCNV capability. Tier 1 adds alleles. Tier 2 adds
-the clone phylogeny. Plan and handovers are in `dev/`.
+the clone phylogeny. Plans are in `dev/`.
 
 ## Licence rules, binding
 
