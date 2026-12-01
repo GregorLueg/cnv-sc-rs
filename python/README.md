@@ -1,3 +1,7 @@
+[![PyPI](https://img.shields.io/pypi/v/cnv-sc-rs.svg)](https://pypi.org/project/cnv-sc-rs/)
+[![Docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://gregorlueg.github.io/cnv-sc-rs/)
+[![Python tests](https://github.com/GregorLueg/cnv-sc-rs/actions/workflows/python-test.yml/badge.svg)](https://github.com/GregorLueg/cnv-sc-rs/actions/workflows/python-test.yml)
+
 # cnv-sc-rs
 
 Copy number inference from single cell expression, in Rust. A port of the
