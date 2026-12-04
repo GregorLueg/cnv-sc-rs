@@ -47,6 +47,11 @@ pub enum CnvErrors {
         what: &'static str,
     },
 
+    /// A [`CellBlocks`](crate::genome::CellBlocks) source failed to read a
+    /// block, e.g. an on-disk store. Carries the source's own message.
+    #[error("Reading counts failed: {0}")]
+    CountSource(String),
+
     /// A gene whose end lies before its start.
     #[error("Gene {gene} has end {end} before start {start}.")]
     InvalidGeneInterval {

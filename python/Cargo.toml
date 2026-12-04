@@ -3,7 +3,7 @@
 # a crates.io release. The wheel reports the vendored core version as
 # `__core_version__`.
 name = "cnv-sc-py"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 authors = ["Gregor Lueg <gregorlueg@me.com>"]
 license = "MIT"

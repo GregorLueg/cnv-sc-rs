@@ -19,9 +19,9 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
 name = "ann-search-rs"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "948c05bf53aedfd58b48c5ea806beda9666ee42997c5f47f77a73dcee4ab692f"
+checksum = "d0f08391a3cde49e248d63ec2eb12c6fa3304ae5246f552b5ef0e13f07b67ca9"
 dependencies = [
  "document-features",
  "faer",
@@ -93,9 +93,9 @@ dependencies = [
 
 [[package]]
 name = "bonsai-rs"
-version = "0.3.3"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46fdd7ae449ef53e3df7cc81a5800aebfd8facc9a784198e68fd61caf6cec39e"
+checksum = "97bb01f9023518d6b5f9db859418a58c7b9042e9b7ae32b87f23f6f09cafc02e"
 dependencies = [
  "ann-search-rs",
  "num-traits",
@@ -222,7 +222,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cnv-sc-rs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ann-search-rs",
  "approx",
