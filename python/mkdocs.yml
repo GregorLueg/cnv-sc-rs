@@ -41,6 +41,7 @@ nav:
   - Quickstart: quickstart.md
   - With scanpy: scanpy.md
   - API reference: api.md
+  - Changelog: changelog.md
 
 markdown_extensions:
   - admonition
@@ -53,6 +54,9 @@ markdown_extensions:
   - pymdownx.highlight:
       anchor_linenums: true
   - pymdownx.inlinehilite
+  # Pulls python/CHANGELOG.md into docs/changelog.md; paths resolve from python/.
+  - pymdownx.snippets:
+      check_paths: true
   - pymdownx.superfences
 
 plugins:
