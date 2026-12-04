@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 - `CnvErrors::CountSource`: a `CellBlocks` source that fails to read a block
   can now report it. Breaking, `CnvErrors` is exhaustive.
