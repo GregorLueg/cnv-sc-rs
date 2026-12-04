@@ -5,7 +5,7 @@ edition = "2024"
 authors = ["Gregor Lueg <gregorlueg@me.com>"]
 license = "MIT"
 description = "Copy number inference from single cell expression. A Rust port of the expression path of numbat and hahmmr: inferCNV-style smoothing, Poisson-lognormal HMM, per-cell segment posteriors."
-repository = "https://github.com/GregorLueg/cnv-sc-rs"
+repository = "https://github.com/bixverse/cnv-sc-rs"
 keywords = ["bioinformatics", "single-cell", "copy-number", "hmm", "cancer"]
 categories = [
     "algorithms",

@@ -1,8 +1,8 @@
 site_name: cnv-sc-rs
 site_description: Copy number inference from single cell expression, in Rust.
-site_url: https://gregorlueg.github.io/cnv-sc-rs/
-repo_url: https://github.com/GregorLueg/cnv-sc-rs
-repo_name: GregorLueg/cnv-sc-rs
+site_url: https://bixverse.github.io/cnv-sc-rs/
+repo_url: https://github.com/bixverse/cnv-sc-rs
+repo_name: bixverse/cnv-sc-rs
 edit_uri: edit/main/python/docs/
 copyright: MIT licensed
 

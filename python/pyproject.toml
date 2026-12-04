@@ -23,8 +23,8 @@ classifiers = [
 ]
 
 [project.urls]
-Documentation = "https://gregorlueg.github.io/cnv-sc-rs/"
-Repository = "https://github.com/GregorLueg/cnv-sc-rs"
+Documentation = "https://bixverse.github.io/cnv-sc-rs/"
+Repository = "https://github.com/bixverse/cnv-sc-rs"
 
 [project.optional-dependencies]
 # `infer_cnv_adata(adata, ...)`.
