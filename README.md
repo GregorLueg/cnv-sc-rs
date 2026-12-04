@@ -1,9 +1,9 @@
-[![CI](https://github.com/GregorLueg/cnv-sc-rs/actions/workflows/test.yml/badge.svg)](https://github.com/GregorLueg/cnv-sc-rs/actions/workflows/test.yml)
-[![Python tests](https://github.com/GregorLueg/cnv-sc-rs/actions/workflows/python-test.yml/badge.svg)](https://github.com/GregorLueg/cnv-sc-rs/actions/workflows/python-test.yml)
+[![CI](https://github.com/bixverse/cnv-sc-rs/actions/workflows/test.yml/badge.svg)](https://github.com/bixverse/cnv-sc-rs/actions/workflows/test.yml)
+[![Python tests](https://github.com/bixverse/cnv-sc-rs/actions/workflows/python-test.yml/badge.svg)](https://github.com/bixverse/cnv-sc-rs/actions/workflows/python-test.yml)
 [![Crates.io](https://img.shields.io/crates/v/cnv-sc-rs.svg)](https://crates.io/crates/cnv-sc-rs)
 [![docs.rs](https://img.shields.io/docsrs/cnv-sc-rs)](https://docs.rs/cnv-sc-rs)
 [![PyPI](https://img.shields.io/pypi/v/cnv-sc-rs.svg)](https://pypi.org/project/cnv-sc-rs/)
-[![Docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://gregorlueg.github.io/cnv-sc-rs/)
+[![Docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://bixverse.github.io/cnv-sc-rs/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 # cnv-sc-rs
@@ -13,7 +13,7 @@ expression path of [numbat](https://github.com/kharchenkolab/numbat) and its
 numerics package hahmmr (Gao et al., *Nature Biotechnology* 41, 417-426, 2023),
 both MIT. There's a Python wrapper on
 [PyPI](https://pypi.org/project/cnv-sc-rs/) (`cnv-sc-rs`), documented
-[here](https://gregorlueg.github.io/cnv-sc-rs/).
+[here](https://bixverse.github.io/cnv-sc-rs/).
 
 ## What it does
 
@@ -137,3 +137,14 @@ under which licence. Tier 2 will be written from the paper only.
 
 Cite Gao et al., 2023. This is an independent port and claims none of the
 science.
+
+---
+
+<p align="center">
+  <a href="https://github.com/bixverse">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bixverse/.github/main/profile/assets/bixverse-dark.png">
+      <img alt="Part of bixverse" src="https://raw.githubusercontent.com/bixverse/.github/main/profile/assets/bixverse-light.png" width="240">
+    </picture>
+  </a>
+</p>

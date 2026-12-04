@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.2.0
+
+- `CnvErrors::CountSource`: a `CellBlocks` source that fails to read a block
+  can now report it. Breaking, `CnvErrors` is exhaustive.
+- Bumped `ann-search-rs` to 0.14 and `bonsai-rs` to 0.5. Breaking, both are
+  part of the public API (`Verbosity`, `CnvFloat`).
+
+## 0.1.0
 
 First version. A port of the expression path of numbat and hahmmr, both MIT;
 see [provenance](PROVENANCE.md).
