@@ -7,7 +7,7 @@
 //! tables.
 
 use cnv_sc_rs::cnv::{CnvResult, run_cnv as core_run_cnv};
-use cnv_sc_rs::genome::CsrCounts;
+use cnv_sc_rs::genome::{AlleleCsr, CsrCounts};
 use cnv_sc_rs::posterior::{N_LOG_ODDS, effective_state};
 use cnv_sc_rs::prelude::Verbosity;
 use cnv_sc_rs::reference::Reference;
@@ -332,12 +332,13 @@ pub fn run_cnv<'py>(
         .detach(|| {
             let work = || {
                 let counts = CsrCounts::new(indptr, indices, data, n_genes)?;
-                core_run_cnv::<f32>(
+                core_run_cnv::<f32, AlleleCsr>(
                     &counts,
                     chrom,
                     start,
                     end,
                     &reference,
+                    None,
                     Some(params),
                     verbosity,
                 )
