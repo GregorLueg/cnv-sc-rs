@@ -20,8 +20,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::time::Instant;
 
-use cnv_sc_rs::cnv::{CnvParams, run_cnv};
-use cnv_sc_rs::genome::{CsrCounts, EXCLUDE_HG19, EXCLUDE_HG38};
+use cnv_sc_rs::cnv::{AlleleInput, CnvParams, run_cnv};
+use cnv_sc_rs::genome::{AlleleCsr, CsrCounts, EXCLUDE_HG19, EXCLUDE_HG38};
 use cnv_sc_rs::prelude::Verbosity;
 use cnv_sc_rs::reference::Reference;
 
@@ -126,12 +126,13 @@ fn main() {
     let counts = CsrCounts::new(&indptr, &indices, &data, n_genes).unwrap();
     let reference = Reference::<f32>::Cells(&normal);
     let t = Instant::now();
-    let res = run_cnv::<f32>(
+    let res = run_cnv::<f32, AlleleCsr>(
         &counts,
         &chrom,
         &start,
         &end,
         &reference,
+        None::<AlleleInput<AlleleCsr>>,
         Some(CnvParams {
             exclude,
             ..CnvParams::default()

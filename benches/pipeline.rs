@@ -3,26 +3,30 @@
 //! `CNV_DUMP=<dir>` the counts, genes and truth are also written there as
 //! plain text, so other tools can run on the identical matrix. With
 //! `CNV_COPY=1` every block is copied into fresh buffers, as a store would.
+//! With `CNV_ALLELES=1` phased SNP counts are simulated too and the run
+//! takes the allele path (SPEC 12).
 //!
 //! Simulation: 20 equal chromosomes, log-normal gene means, PLN noise
 //! (sigma 0.3), depth uniform in [2000, 6000). A third of the cells are
 //! normal, a third carry a gain on chr2, a third carry that gain plus a loss
-//! on chr5.
+//! on chr5. Alleles: one het SNP inside each gene, read in a cell with
+//! probability [`SNP_COVERAGE`], beta-binomial around the haplotype ratio
+//! of the cell's copy numbers, given phase with random switches.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use cnv_sc_rs::cnv::{CnvParams, run_cnv};
+use cnv_sc_rs::cnv::{AlleleInput, CnvParams, run_cnv};
 use cnv_sc_rs::errors::CnvErrors;
-use cnv_sc_rs::genome::{CellBlocks, CsrCounts};
+use cnv_sc_rs::genome::{AlleleCsr, CellBlocks, CsrCounts};
 use cnv_sc_rs::posterior::effective_state;
 use cnv_sc_rs::prelude::Verbosity;
 use cnv_sc_rs::reference::Reference;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use rand_distr::{Distribution, LogNormal, Normal, Poisson};
+use rand_distr::{Beta, Binomial, Distribution, LogNormal, Normal, Poisson};
 use rayon::prelude::*;
 
 /// Heap allocator that tracks live and peak bytes.
@@ -79,6 +83,112 @@ impl CellBlocks for Copying<'_> {
 
 /// Chromosomes, equal size.
 const N_CHROM: usize = 20;
+
+/// Probability that a cell has reads on a given SNP.
+const SNP_COVERAGE: f64 = 0.05;
+
+/// Beta-binomial dispersion of the simulated allele counts.
+const SIM_GAMMA: f64 = 20.0;
+
+/// Probability of a phase switch error between neighbouring SNPs.
+const SIM_SWITCH: f64 = 0.01;
+
+/// Simulated phased SNPs and their counts.
+struct SimAlleles {
+    /// Chromosome per SNP
+    chrom: Vec<u32>,
+    /// Position per SNP
+    pos: Vec<u64>,
+    /// cM per SNP
+    cm: Vec<f64>,
+    /// Given phase per SNP
+    alt_on_hap1: Vec<bool>,
+    /// CSR row offsets
+    indptr: Vec<u32>,
+    /// SNP per nonzero
+    indices: Vec<u32>,
+    /// Alt count per nonzero
+    ad: Vec<u32>,
+    /// Depth per nonzero
+    dp: Vec<u32>,
+}
+
+/// Simulate one het SNP inside each gene and its counts per cell.
+///
+/// ### Params
+///
+/// * `chrom` - Chromosome per gene
+/// * `start` - Start per gene
+/// * `truth` - Clone per cell
+/// * `ratio` - Haplotype A share of the copies, per clone and gene
+///
+/// ### Returns
+///
+/// The SNPs and counts.
+fn simulate_alleles(
+    chrom: &[u32],
+    start: &[u64],
+    truth: &[u8],
+    ratio: impl Fn(u8, usize) -> f64 + Sync,
+) -> SimAlleles {
+    let mut rng = StdRng::seed_from_u64(23);
+    let n = chrom.len();
+    let pos: Vec<u64> = start.iter().map(|s| s + 2_000).collect();
+    let cm: Vec<f64> = pos.iter().map(|&p| p as f64 / 1e6).collect();
+    // alt allele on haplotype A, and the given phase with switch errors
+    let alt_a: Vec<bool> = (0..n).map(|_| rng.random_bool(0.5)).collect();
+    let mut flip = false;
+    let alt_on_hap1: Vec<bool> = (0..n)
+        .map(|j| {
+            if j > 0 && (chrom[j] != chrom[j - 1] || rng.random_bool(SIM_SWITCH)) {
+                flip = !flip;
+            }
+            alt_a[j] ^ flip
+        })
+        .collect();
+    let rows: Vec<Vec<(u32, u32, u32)>> = truth
+        .par_iter()
+        .enumerate()
+        .map(|(cell, &clone)| {
+            let mut rng = StdRng::seed_from_u64(500_000 + cell as u64);
+            let depth = Poisson::new(1.0).unwrap();
+            (0..n)
+                .filter_map(|j| {
+                    if !rng.random_bool(SNP_COVERAGE) {
+                        return None;
+                    }
+                    let dp = 1 + depth.sample(&mut rng) as u32;
+                    let a = ratio(clone, j).clamp(0.01, 0.99);
+                    let p_alt = if alt_a[j] { a } else { 1.0 - a };
+                    let p = Beta::new(SIM_GAMMA * p_alt, SIM_GAMMA * (1.0 - p_alt))
+                        .unwrap()
+                        .sample(&mut rng);
+                    let ad = Binomial::new(dp as u64, p).unwrap().sample(&mut rng) as u32;
+                    Some((j as u32, ad, dp))
+                })
+                .collect()
+        })
+        .collect();
+    let mut sim = SimAlleles {
+        chrom: chrom.to_vec(),
+        pos,
+        cm,
+        alt_on_hap1,
+        indptr: vec![0],
+        indices: Vec::new(),
+        ad: Vec::new(),
+        dp: Vec::new(),
+    };
+    for r in &rows {
+        for &(j, a, d) in r {
+            sim.indices.push(j);
+            sim.ad.push(a);
+            sim.dp.push(d);
+        }
+        sim.indptr.push(sim.indices.len() as u32);
+    }
+    sim
+}
 
 /// Read a size from the environment.
 ///
@@ -184,6 +294,38 @@ fn main() {
         println!("dumped to {dir}");
     }
 
+    let sim = std::env::var("CNV_ALLELES")
+        .is_ok_and(|v| v == "1")
+        .then(|| {
+            let ratio = |clone: u8, i: usize| match phi(clone, i) {
+                1.5 => 2.0 / 3.0,
+                0.5 => 1.0,
+                _ => 0.5,
+            };
+            let t = Instant::now();
+            let s = simulate_alleles(&chrom, &start, &truth, ratio);
+            println!(
+                "simulated {} SNPs, nnz {}, in {:.1}s",
+                s.chrom.len(),
+                s.dp.len(),
+                t.elapsed().as_secs_f64()
+            );
+            s
+        });
+    let allele_csr = sim
+        .as_ref()
+        .map(|s| AlleleCsr::new(&s.indptr, &s.indices, &s.ad, &s.dp, s.chrom.len()).unwrap());
+    let alleles = sim
+        .as_ref()
+        .zip(allele_csr.as_ref())
+        .map(|(s, a)| AlleleInput {
+            chrom: &s.chrom,
+            pos: &s.pos,
+            cm: &s.cm,
+            alt_on_hap1: &s.alt_on_hap1,
+            counts: a,
+        });
+
     let counts = CsrCounts::new(&indptr, &indices, &data, g).unwrap();
     let lambda32: Vec<f32> = lambda.iter().map(|&l| l as f32).collect();
     let reference = Reference::Profiles {
@@ -197,22 +339,24 @@ fn main() {
     let params = Some(CnvParams::default());
     let res = if copy {
         let src = Copying(counts);
-        run_cnv::<f32>(
+        run_cnv::<f32, AlleleCsr>(
             &src,
             &chrom,
             &start,
             &end,
             &reference,
+            alleles,
             params,
             Verbosity::Normal,
         )
     } else {
-        run_cnv::<f32>(
+        run_cnv::<f32, AlleleCsr>(
             &counts,
             &chrom,
             &start,
             &end,
             &reference,
+            alleles,
             params,
             Verbosity::Normal,
         )
@@ -246,13 +390,18 @@ fn main() {
             writeln!(f, "{k}").unwrap();
         }
     }
-    match res.clones.as_ref() {
-        Some(cl) => {
+    let p_tumour: Option<Vec<f32>> = match (res.clones.as_ref(), res.clones_joint.as_ref()) {
+        (Some(cl), _) => Some(cl.p_tumour.clone()),
+        (None, Some(cl)) => Some(cl.p_cnv.clone()),
+        (None, None) => None,
+    };
+    match p_tumour {
+        Some(p) => {
             let ok = res
                 .cells
                 .iter()
                 .enumerate()
-                .filter(|&(row, &cell)| (cl.p_tumour[row] > 0.5) == (truth[cell as usize] > 0))
+                .filter(|&(row, &cell)| (p[row] > 0.5) == (truth[cell as usize] > 0))
                 .count();
             println!(
                 "segments {}, tumour/normal accuracy {:.3}",

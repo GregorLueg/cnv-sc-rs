@@ -418,6 +418,9 @@ the tree.
 10. Clone posterior (9).
 
 numbat iterates using the tree (`max_iter = 2`); tier 0 runs one pass.
+With alleles, steps 5 to 10 become 12.2 to 12.10 and repeat (12.10). Each
+pass reads the counts and allele counts together, block by block, twice:
+group gene and SNP sums, then per-cell allele sums and posteriors.
 
 Cells are read through `CellBlocks`, in ascending blocks, in four passes:
 reference choice per cell plus the gene sums of the kept cells (2, and 2.2's
@@ -485,8 +488,10 @@ the left end of the containing interval, no interpolation
 
 The crate itself:
 1. Drops SNPs with non-finite `cm` (N/R/utils.R:219).
-2. Drops SNPs inside any exclusion interval. numbat drops MHC by position
-   (N/R/utils.R:280); we reuse the intervals of SPEC 1.
+2. Drops SNPs inside any exclusion interval, `lo < pos < hi`. numbat drops
+   MHC by position (N/R/utils.R:280); we reuse the intervals of SPEC 1.
+   numbat filters after the join, so this happens after 12.2 step 5: the
+   next SNP keeps the `p_s` from its excluded neighbour.
 3. Maps each SNP to a gene by point overlap `start <= pos <= end` against
    the annotated genes, first in genomic order (**Deviation D12**). No
    overlap, no gene.
@@ -720,8 +725,24 @@ the tumour genotypes.
 Iteration (**Deviation D13**): with `max_iter = 2`, the second pass
 replaces the 7.1 groups by all cells plus one group per genotype of 9 step
 2, holding the cells whose argmax is that genotype, kept if
-`size > min_cells`. It reruns 7.2 to 12.10. numbat's final clone pass
-(N/R/main.R:623-656) runs with `common_diploid = FALSE`.
+`size > min_cells`. It reruns 7.2 to 12.10. The genotype groups are the
+leaves of that pass (numbat's `clones`, split by `clone_opt`,
+N/R/main.R:602-603).
+
+In every pass the leaf bulks get their own joint HMM run before 6.6: 12.5
+on the leaf bulks together, then 12.6 (`run_group_hmms(retest = FALSE)`
+on `bulk_clones`, N/R/main.R:385-407). 6.6 takes the phases of 12.8 step 1
+from that run.
+
+A pass replaces the previous one only if it has a genotype group and a
+non-neutral consensus. Otherwise the run returns the previous pass, where
+numbat stops with a message and leaves the earlier iteration's files.
+
+numbat's final clone pass (N/R/main.R:623-656) reruns the clone bulks with
+`common_diploid = FALSE` and only writes `bulk_clones_final.tsv`. Nothing
+reads it, so it has no counterpart.
+
+Without allele data `max_iter` does not apply and tier 0 runs one pass.
 
 ### 12.11 Parameters
 

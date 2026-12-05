@@ -102,4 +102,14 @@ pub enum CnvErrors {
         /// The summed count
         count: u64,
     },
+
+    /// A pseudobulk allele count exceeds `u32`, the count type of the
+    /// allele emissions.
+    #[error("Pseudobulk allele count {count} of SNP {snp} exceeds u32.")]
+    AlleleCountOverflow {
+        /// Index of the SNP in the table
+        snp: usize,
+        /// The summed count
+        count: u64,
+    },
 }

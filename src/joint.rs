@@ -8,7 +8,10 @@
 //! Without SNPs the axis is the gene order and its indices are the global
 //! gene indices of tier 0.
 
+use rayon::prelude::*;
+
 use crate::errors::CnvErrors;
+use crate::genome::GenomeOrder;
 use crate::hmm::JointHmmInput;
 use crate::model::allele::switch_prob_cm;
 use crate::segments::{BulkGenes, Genome, check_lens, genome_runs};
@@ -521,6 +524,125 @@ pub fn build_joint<T: CnvFloat>(
     Ok(out)
 }
 
+/////////////////
+// SNP mapping //
+/////////////////
+
+/// Gene of each SNP by point overlap (SPEC 12.1 step 3, D12): the first
+/// gene in genomic order with `start <= pos <= end` on the SNP's
+/// chromosome.
+///
+/// Per chromosome, a prefix maximum of the gene ends turns the search into
+/// two binary searches: among the genes starting at or before `pos`, the
+/// first whose prefix maximum reaches `pos` is the first that covers it.
+///
+/// ### Params
+///
+/// * `order` - Genomic order of all annotated genes
+/// * `chrom` - Chromosome per SNP
+/// * `pos` - Position per SNP, same length
+///
+/// ### Returns
+///
+/// Global gene index per SNP, `None` without overlap.
+pub fn snp_genes(order: &GenomeOrder, chrom: &[u32], pos: &[u64]) -> Vec<Option<u32>> {
+    let mut max_end = Vec::with_capacity(order.n_genes());
+    for &(_, lo, hi) in &order.chrom_ranges {
+        let mut m = 0u64;
+        for g in lo..hi {
+            m = m.max(order.end[g]);
+            max_end.push(m);
+        }
+    }
+    chrom
+        .par_iter()
+        .zip(pos.par_iter())
+        .map(|(&c, &p)| {
+            let r = order.chrom_ranges.iter().find(|r| r.0 == c)?;
+            let (lo, hi) = (r.1, r.2);
+            let n_start = order.start[lo..hi].partition_point(|&s| s <= p);
+            let q = max_end[lo..lo + n_start].partition_point(|&e| e < p);
+            (q < n_start).then_some((lo + q) as u32)
+        })
+        .collect()
+}
+
+/// SNPs inside an exclusion interval (SPEC 12.1 step 2): `lo < pos < hi` on
+/// the interval's chromosome, numbat's open MHC test on `POS`
+/// (N/R/utils.R:280).
+///
+/// ### Params
+///
+/// * `exclude` - `(chrom, lo, hi)` intervals in bp
+/// * `chrom` - Chromosome per SNP
+/// * `pos` - Position per SNP, same length
+///
+/// ### Returns
+///
+/// Per SNP, `true` if excluded.
+pub fn snp_excluded(exclude: &[(u32, u64, u64)], chrom: &[u32], pos: &[u64]) -> Vec<bool> {
+    chrom
+        .iter()
+        .zip(pos)
+        .map(|(&c, &p)| {
+            exclude
+                .iter()
+                .any(|&(ec, lo, hi)| ec == c && p > lo && p < hi)
+        })
+        .collect()
+}
+
+/// Drop the rows of excluded SNPs from a joint sequence, after `p_s` was
+/// computed over them (SPEC 12.1 step 2): numbat filters MHC rows after
+/// the join (N/R/utils.R:280), so the next SNP keeps the switch
+/// probability from its excluded neighbour.
+///
+/// A SNP inside an exclusion interval only maps to genes that overlap the
+/// interval, which never pass `filter_genes` (SPEC 2.2), so no dropped row
+/// carries a gene count.
+///
+/// ### Params
+///
+/// * `bulk` - The joint sequence, changed in place
+/// * `excluded` - Per SNP of the table, whether it is excluded
+pub fn drop_excluded_snps<T: CnvFloat>(bulk: &mut JointBulk<T>, excluded: &[bool]) {
+    let keep: Vec<bool> = bulk
+        .snp
+        .iter()
+        .map(|s| s.is_none_or(|s| !excluded[s as usize]))
+        .collect();
+    if keep.iter().all(|&k| k) {
+        return;
+    }
+    debug_assert!(
+        keep.iter().zip(&bulk.y).all(|(&k, y)| k || y.is_none()),
+        "an excluded SNP row carries a gene count"
+    );
+    /// Keep the flagged entries of one column.
+    ///
+    /// ### Params
+    ///
+    /// * `v` - The column
+    /// * `keep` - Per entry, whether it stays
+    fn retain<V: Copy>(v: &mut Vec<V>, keep: &[bool]) {
+        let mut i = 0;
+        v.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+    }
+    retain(&mut bulk.axis, &keep);
+    retain(&mut bulk.chrom, &keep);
+    retain(&mut bulk.pos, &keep);
+    retain(&mut bulk.gene, &keep);
+    retain(&mut bulk.snp, &keep);
+    retain(&mut bulk.y, &keep);
+    retain(&mut bulk.lambda, &keep);
+    retain(&mut bulk.pad, &keep);
+    retain(&mut bulk.dp, &keep);
+    retain(&mut bulk.p_s, &keep);
+}
+
 ///////////
 // Tests //
 ///////////
@@ -729,5 +851,55 @@ mod tests {
         assert_eq!(j.p_s[2], switch_prob_cm(Some(cm[3] - cm[2]), 1.0));
         assert_eq!((j.p_s[0], j.p_s[3]), (0.0, 0.0));
         assert_eq!(j.axis, vec![1, 2, 5, 6, 7]);
+    }
+
+    #[test]
+    fn test_snp_genes_first_overlap_in_genomic_order() {
+        // chr 1: g0 [100, 150], g1 [120, 400], g2 [130, 140]; chr 2: g3 [100, 200]
+        let order =
+            GenomeOrder::new(&[2, 1, 1, 1], &[100, 100, 120, 130], &[200, 150, 400, 140]).unwrap();
+        let chrom = [1, 1, 1, 1, 1, 2, 3];
+        let pos = [99, 100, 135, 200, 401, 200, 150];
+        // genomic order: g0 = 0, g1 = 1, g2 = 2, chr 2 gene = 3
+        assert_eq!(
+            snp_genes(&order, &chrom, &pos),
+            vec![None, Some(0), Some(0), Some(1), None, Some(3), None]
+        );
+    }
+
+    #[test]
+    fn test_snp_excluded_open_interval() {
+        let ex = [(6, 100, 200)];
+        assert_eq!(
+            snp_excluded(&ex, &[6, 6, 6, 6, 5], &[100, 101, 199, 200, 150]),
+            vec![false, true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn test_drop_excluded_snps_keeps_p_s_of_the_rest() {
+        let u = Universe::load();
+        let (genome, snps) = (u.genome(), u.snps());
+        let axis = PositionAxis::new(&genome, &snps).unwrap();
+        let n = snps.len();
+        let (ad, dp) = (vec![3u32; n], vec![10u32; n]);
+        let bulk = BulkGenes::<f64> {
+            gene: &[],
+            y: &[],
+            lambda: &[],
+            d: 1.0,
+        };
+        let jp = JointParams::default();
+        let full = build_joint(&axis, &snps, &ad, &dp, &bulk, &[], &jp).unwrap();
+        let mut excluded = vec![false; n];
+        let s = full.snp[1].unwrap() as usize;
+        excluded[s] = true;
+        let mut cut = full.clone();
+        drop_excluded_snps(&mut cut, &excluded);
+        assert_eq!(cut.len(), full.len() - 1);
+        assert!(cut.snp.iter().all(|&x| x != Some(s as u32)));
+        // the row after the dropped SNP keeps its switch probability
+        assert_eq!(cut.p_s[1], full.p_s[2]);
+        cut.check().unwrap();
     }
 }
