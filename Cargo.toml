@@ -25,6 +25,7 @@ libm = "0.2.16"
 num-traits = "0.2.19"
 rayon = "1.11.0"
 rustc-hash = "2.1.1"
+statrs = { version = "0.18", default-features = false }
 thiserror = "2.0.18"
 wide = "1.4.0"
 

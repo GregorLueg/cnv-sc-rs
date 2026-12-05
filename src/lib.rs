@@ -27,11 +27,14 @@
 /// Version of this crate, for bindings that vendor it and need to say which.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod allele_segments;
 pub mod cluster;
 pub mod cnv;
+pub mod diploid;
 pub mod errors;
 pub mod genome;
 pub mod hmm;
+pub mod joint;
 pub mod model;
 pub mod posterior;
 pub mod prelude;

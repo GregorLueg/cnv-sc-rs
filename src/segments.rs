@@ -1,10 +1,13 @@
 //! Segments: annotation, smoothing, retest and consensus (SPEC 6).
 //!
-//! Genes are addressed by their global index in genomic order, so a segment's
-//! gene range `[lo, hi)` means the same genes in every bulk. Base-pair
-//! coordinates are closed intervals, as in numbat's `GRanges`. Consensus
-//! steps that numbat runs in base pairs (neutral union, gaps) run in base
-//! pairs here too; gene ranges of their output are derived from the genome.
+//! Positions are addressed by their global index in genomic order, so a
+//! segment's range `[lo, hi)` means the same positions in every bulk. In tier
+//! 0 a position is a gene and the index is the global gene index. With
+//! alleles it is the [`crate::joint::PositionAxis`] over genes and SNPs
+//! (D10), and [`Genome`] describes that axis. Base-pair coordinates are
+//! closed intervals, as in numbat's `GRanges`. Consensus steps that numbat
+//! runs in base pairs (neutral union, gaps) run in base pairs here too;
+//! position ranges of their output are derived from the genome.
 
 use rayon::prelude::*;
 
@@ -57,6 +60,14 @@ const MULTI_STATE_PRIOR: f64 = 0.5;
 /// `x = -30` the first omitted term is about `2e-14` relative.
 const LN_PNORM_ASYMPTOTIC_BELOW: f64 = -30.0;
 
+/// Upper end of the deletion `theta` range in the allele retest
+/// (N/R/utils.R:732).
+const THETA_RANGE_DEL_HI: f64 = 0.499;
+
+/// Upper end of the gain `theta` range in the allele retest
+/// (N/R/utils.R:733).
+const THETA_RANGE_AMP_HI: f64 = 0.375;
+
 ///////////
 // Types //
 ///////////
@@ -79,7 +90,25 @@ pub enum PostState {
     Neu,
 }
 
-/// Result of the expression-only retest of one segment (SPEC 6.4).
+/// Allele side of a retest (SPEC 12.8 steps 1-3 and 7).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlleleTest {
+    /// SNPs in the segment
+    pub n_snps: u32,
+    /// `sum major / sum DP - 0.5`; `NaN` without SNPs
+    pub theta_hat: f64,
+    /// Maximiser of the allele loglikelihood; 0 with at most 10 SNPs
+    pub theta_mle: f64,
+    /// Laplace sd of `theta`; 0 with at most 10 SNPs or when not identifiable
+    pub theta_sigma: f64,
+    /// `L(theta_mle)` minus the balanced loglikelihood; 0 with <= 1 SNP
+    pub llr_y: f64,
+}
+
+/// Result of the retest of one segment (SPEC 6.4, 12.8).
+///
+/// Without alleles (`allele` is `None`) the probabilities and the state are
+/// D5 folded. With alleles they are numbat's, unfolded.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Retest {
     /// Laplace posterior mode of `phi`
@@ -102,8 +131,23 @@ pub struct Retest {
     pub p_bamp: f64,
     /// Probability of a balanced deletion, conditional on a CNV (0 after D5)
     pub p_bdel: f64,
-    /// Retest state, after D5 one of `neu`, `amp`, `del`
+    /// Retest state; after D5 (tier 0) one of `neu`, `amp`, `del`
     pub state_post: PostState,
+    /// Allele side, `None` in tier 0
+    pub allele: Option<AlleleTest>,
+}
+
+impl Retest {
+    /// `LLR_x + LLR_y`, what the consensus picks the winning bulk by
+    /// (SPEC 6.5 step 2, 12.8 step 7, N/R/main.R:1162). `LLR_y` is 0 in
+    /// tier 0.
+    ///
+    /// ### Returns
+    ///
+    /// The sum.
+    pub fn llr_xy(&self) -> f64 {
+        self.llr_x + self.allele.map_or(0.0, |a| a.llr_y)
+    }
 }
 
 /// One segment.
@@ -205,7 +249,7 @@ impl Default for ConsensusParams {
 /// ### Returns
 ///
 /// `Ok(())` or a `ShapeMismatch`.
-fn check_lens(n: usize, lens: &[(&'static str, usize)]) -> Result<(), CnvErrors> {
+pub(crate) fn check_lens(n: usize, lens: &[(&'static str, usize)]) -> Result<(), CnvErrors> {
     for &(what, got) in lens {
         if got != n {
             return Err(CnvErrors::ShapeMismatch {
@@ -239,15 +283,40 @@ pub fn annot_segs(
     gene: &[u32],
     states: &[CnState],
 ) -> Result<Vec<Segment>, CnvErrors> {
+    annot_runs(bulk, chrom, pos, gene, states, |lo, hi| hi - lo)
+}
+
+/// Shared body of the `annot_segs` variants (SPEC 6.2, 12.5 step 2).
+///
+/// ### Params
+///
+/// * `bulk` - Bulk id stamped on the segments
+/// * `chrom` - Chromosome per row, contiguous runs
+/// * `pos` - Position per row
+/// * `idx` - Global position index per row, strictly increasing
+/// * `states` - Copy number label per row
+/// * `n_genes` - Gene count of the rows `[lo, hi)`
+///
+/// ### Returns
+///
+/// Segments in genomic order, untested, or an input error.
+pub(crate) fn annot_runs(
+    bulk: Option<u32>,
+    chrom: &[u32],
+    pos: &[u64],
+    idx: &[u32],
+    states: &[CnState],
+    n_genes: impl Fn(usize, usize) -> usize,
+) -> Result<Vec<Segment>, CnvErrors> {
     check_lens(
         chrom.len(),
         &[
             ("pos", pos.len()),
-            ("gene", gene.len()),
+            ("gene", idx.len()),
             ("states", states.len()),
         ],
     )?;
-    if gene.windows(2).any(|w| w[0] >= w[1]) {
+    if idx.windows(2).any(|w| w[0] >= w[1]) {
         return Err(CnvErrors::NotGenomicOrder {
             what: "gene indices are not strictly increasing",
         });
@@ -264,11 +333,11 @@ pub fn annot_segs(
                     bulk,
                     chrom: chrom[lo],
                     seg,
-                    lo: gene[lo],
-                    hi: gene[i - 1] + 1,
+                    lo: idx[lo],
+                    hi: idx[i - 1] + 1,
                     start: *p.iter().min().expect("non-empty run"),
                     end: *p.iter().max().expect("non-empty run"),
-                    n_genes: (i - lo) as u32,
+                    n_genes: n_genes(lo, i) as u32,
                     state: states[lo],
                     retest: None,
                 });
@@ -300,14 +369,38 @@ pub fn smooth_segs(
     states: &[CnState],
     min_genes: usize,
 ) -> Result<Vec<CnState>, CnvErrors> {
+    smooth_labels(chrom, states, min_genes, CnState::Neu, |lo, hi| hi - lo)
+}
+
+/// Shared body of the `smooth_segs` variants (SPEC 6.3, 12.5 step 2), for
+/// any label type.
+///
+/// ### Params
+///
+/// * `chrom` - Chromosome per row, contiguous runs
+/// * `states` - Label per row
+/// * `min_genes` - Runs with at most this many genes are dropped
+/// * `neutral` - Label of a chromosome left without any run (D3)
+/// * `n_genes` - Gene count of the rows `[lo, hi)`
+///
+/// ### Returns
+///
+/// Smoothed labels per row.
+pub(crate) fn smooth_labels<S: Copy + Eq>(
+    chrom: &[u32],
+    states: &[S],
+    min_genes: usize,
+    neutral: S,
+    n_genes: impl Fn(usize, usize) -> usize,
+) -> Result<Vec<S>, CnvErrors> {
     check_lens(chrom.len(), &[("states", states.len())])?;
-    let mut kept: Vec<Option<CnState>> = Vec::with_capacity(states.len());
+    let mut kept: Vec<Option<S>> = Vec::with_capacity(states.len());
     let runs = chrom_runs(chrom)?;
     for &(clo, chi) in &runs {
         let mut lo = clo;
         for i in clo + 1..=chi {
             if i == chi || states[i] != states[lo] {
-                let s = if i - lo <= min_genes {
+                let s = if n_genes(lo, i) <= min_genes {
                     None
                 } else {
                     Some(states[lo])
@@ -336,7 +429,7 @@ pub fn smooth_segs(
                 *s = next;
             }
         }
-        out.extend(part.iter().map(|s| s.unwrap_or(CnState::Neu)));
+        out.extend(part.iter().map(|s| s.unwrap_or(neutral)));
     }
     Ok(out)
 }
@@ -403,19 +496,61 @@ fn pnorm_range_log(lower: f64, upper: f64, mu: f64, sd: f64) -> f64 {
 ///
 /// [`Retest`] with `llr_x = 0` and numbat's raw state and probabilities.
 fn retest_raw(phi_hat: f64, s_phi: f64, logphi_min: f64) -> Retest {
+    retest_probs(phi_hat, s_phi, logphi_min, [0.0; 3])
+}
+
+/// The allele interval log-probabilities `(L_y_n, L_y_d, L_y_a)` of the
+/// `theta` posterior (SPEC 12.8 step 5, N/R/utils.R:731-733).
+///
+/// ### Params
+///
+/// * `theta_mle` - Posterior mode of `theta`
+/// * `theta_sigma` - Posterior sd of `theta`; 0 gives `1` for all three
+/// * `theta_min` - Imbalance of a single-copy event
+///
+/// ### Returns
+///
+/// `[L_y_n, L_y_d, L_y_a]`.
+pub(crate) fn allele_intervals(theta_mle: f64, theta_sigma: f64, theta_min: f64) -> [f64; 3] {
+    [
+        pnorm_range_log(0.0, theta_min, theta_mle, theta_sigma),
+        pnorm_range_log(theta_min, THETA_RANGE_DEL_HI, theta_mle, theta_sigma),
+        pnorm_range_log(theta_min, THETA_RANGE_AMP_HI, theta_mle, theta_sigma),
+    ]
+}
+
+/// numbat's retest probabilities from the `phi` posterior and the allele
+/// interval terms (SPEC 6.4, 12.8 steps 5-8, N/R/utils.R:740-786).
+///
+/// With `l_y = [0, 0, 0]` this is the expression-only reduction of 6.4,
+/// bit for bit: every allele term enters as `+ 0.0`.
+///
+/// ### Params
+///
+/// * `phi_hat` - Posterior mode of `phi`
+/// * `s_phi` - Posterior sd of `phi`
+/// * `logphi_min` - `log2` fold change of a single-copy event
+/// * `l_y` - `[L_y_n, L_y_d, L_y_a]`, see [`allele_intervals`]
+///
+/// ### Returns
+///
+/// [`Retest`] with `llr_x = 0`, no allele side and numbat's raw state and
+/// probabilities.
+pub(crate) fn retest_probs(phi_hat: f64, s_phi: f64, logphi_min: f64, l_y: [f64; 3]) -> Retest {
+    let [y_n, y_d, y_a] = l_y;
     let (f_lo, f_hi) = ((-logphi_min).exp2(), logphi_min.exp2());
     let l_n = pnorm_range_log(f_lo, f_hi, phi_hat, s_phi);
     let l_d = pnorm_range_log(PHI_RANGE_LO, f_lo, phi_hat, s_phi);
     let l_a = pnorm_range_log(f_hi, PHI_RANGE_HI, phi_hat, s_phi);
     let z_cnv = log_sum_exp(&[
-        PRIOR_LOH.ln() + l_n,
-        PRIOR_DEL.ln() + l_d,
-        PRIOR_AMP_EACH.ln() + l_a,
-        PRIOR_AMP_EACH.ln() + l_a,
-        PRIOR_BAMP.ln() + l_a,
-        PRIOR_BDEL.ln() + l_d,
+        PRIOR_LOH.ln() + l_n + y_d,
+        PRIOR_DEL.ln() + l_d + y_d,
+        PRIOR_AMP_EACH.ln() + l_a + y_a,
+        PRIOR_AMP_EACH.ln() + l_a + y_a,
+        PRIOR_BAMP.ln() + l_a + y_n,
+        PRIOR_BDEL.ln() + l_d + y_n,
     ]);
-    let z_n = PRIOR_NEU.ln() + l_n;
+    let z_n = PRIOR_NEU.ln() + l_n + y_n;
     let z = log_sum_exp(&[z_n, z_cnv]);
     // numbat sets NA probabilities to 0
     let p = |v: f64| {
@@ -424,11 +559,14 @@ fn retest_raw(phi_hat: f64, s_phi: f64, logphi_min: f64) -> Retest {
     };
     let p_neu = p(z_n - z);
     let cand = [
-        (PostState::Loh, p(PRIOR_LOH.ln() + l_n - z_cnv)),
-        (PostState::Amp, p((2.0 * PRIOR_AMP_EACH).ln() + l_a - z_cnv)),
-        (PostState::Del, p(PRIOR_DEL.ln() + l_d - z_cnv)),
-        (PostState::Bamp, p(PRIOR_BAMP.ln() + l_a - z_cnv)),
-        (PostState::Bdel, p(PRIOR_BDEL.ln() + l_d - z_cnv)),
+        (PostState::Loh, p(PRIOR_LOH.ln() + l_n + y_d - z_cnv)),
+        (
+            PostState::Amp,
+            p((2.0 * PRIOR_AMP_EACH).ln() + l_a + y_a - z_cnv),
+        ),
+        (PostState::Del, p(PRIOR_DEL.ln() + l_d + y_d - z_cnv)),
+        (PostState::Bamp, p(PRIOR_BAMP.ln() + l_a + y_n - z_cnv)),
+        (PostState::Bdel, p(PRIOR_BDEL.ln() + l_d + y_n - z_cnv)),
     ];
     let mut best = 0;
     for k in 1..cand.len() {
@@ -452,6 +590,7 @@ fn retest_raw(phi_hat: f64, s_phi: f64, logphi_min: f64) -> Retest {
         } else {
             cand[best].0
         },
+        allele: None,
     }
 }
 
@@ -501,6 +640,33 @@ pub fn retest_segment<T: CnvFloat>(
     sigma: f64,
     logphi_min: f64,
 ) -> Result<Retest, CnvErrors> {
+    let (phi_hat, s_phi, llr_x) = phi_side(y, lambda, d, mu, sigma)?;
+    let mut r = fold_d5(retest_raw(phi_hat, s_phi, logphi_min));
+    r.llr_x = llr_x;
+    Ok(r)
+}
+
+/// Expression side of a retest: the `phi` posterior and `LLR_x`
+/// (SPEC 4.5, 6.4; `calc_exp_LLR`, N/R/utils.R:1672-1682).
+///
+/// ### Params
+///
+/// * `y` - Counts of the segment's genes
+/// * `lambda` - Reference proportions, all `> 0`
+/// * `d` - Library size
+/// * `mu` - Baseline `mu`
+/// * `sigma` - Baseline `sigma`
+///
+/// ### Returns
+///
+/// `(phi_hat, s_phi, LLR_x)`; `LLR_x = 0` without genes.
+pub(crate) fn phi_side<T: CnvFloat>(
+    y: &[u32],
+    lambda: &[T],
+    d: f64,
+    mu: f64,
+    sigma: f64,
+) -> Result<(f64, f64, f64), CnvErrors> {
     let (phi_hat, s_phi) = approx_phi_post(y, lambda, d, mu, sigma)?;
     let llr_x = if y.is_empty() {
         0.0
@@ -508,9 +674,7 @@ pub fn retest_segment<T: CnvFloat>(
         let l = l_lnpois_multi(y, lambda, d, mu, sigma, &[phi_hat, 1.0])?;
         l[0] - l[1]
     };
-    let mut r = fold_d5(retest_raw(phi_hat, s_phi, logphi_min));
-    r.llr_x = llr_x;
-    Ok(r)
+    Ok((phi_hat, s_phi, llr_x))
 }
 
 /// Bulk baseline fit (SPEC 6.1).
@@ -562,7 +726,7 @@ pub fn fit_baseline<T: CnvFloat>(
 /// ### Returns
 ///
 /// Segment index per gene, `None` where no segment covers it.
-fn assign_genes(gene: &[u32], segs: &[Segment]) -> Vec<Option<usize>> {
+pub(crate) fn assign_genes(gene: &[u32], segs: &[Segment]) -> Vec<Option<usize>> {
     let mut out = vec![None; gene.len()];
     for (s, seg) in segs.iter().enumerate() {
         let a = gene.partition_point(|&g| g < seg.lo);
@@ -707,19 +871,20 @@ impl UnionFind {
 ///
 /// ### Returns
 ///
-/// `(LLR, LLR_x)`.
+/// `(LLR, LLR_x + LLR_y)`.
 fn llrs(s: &Segment) -> (f64, f64) {
-    s.retest.map_or((f64::NAN, f64::NAN), |r| (r.llr, r.llr_x))
+    s.retest
+        .map_or((f64::NAN, f64::NAN), |r| (r.llr, r.llr_xy()))
 }
 
 /// Unique CNVs across bulks (SPEC 6.5 step 2, `resolve_cnvs`,
 /// N/R/main.R:1116-1175).
 ///
-/// Two segments on one chromosome are linked when their closed gene index
-/// intervals `[lo, hi - 1]` overlap and the overlap covers at least
+/// Two segments on one chromosome are linked when their closed position
+/// index intervals `[lo, hi - 1]` overlap and the overlap covers at least
 /// `min_overlap` of either. In each connected component, all segments of the
-/// bulk with the highest per-bulk max `LLR_x` are kept; ties go to the bulk
-/// listed first.
+/// bulk with the highest per-bulk max `LLR_x + LLR_y` are kept; ties go to
+/// the bulk listed first.
 ///
 /// ### Params
 ///
@@ -765,7 +930,8 @@ pub fn resolve_cnvs(segs: &[Segment], min_overlap: f64) -> Vec<Segment> {
         }
         comp[i] = comp_of_root[r];
     }
-    // per (component, bulk) max LLR_x; winner per component in input order
+    // per (component, bulk) max LLR_x + LLR_y; winner per component in input
+    // order
     let mut bulk_max: Vec<Vec<(Option<u32>, f64)>> = vec![Vec::new(); n_comp];
     for i in 0..n {
         let v = llrs(&segs[i]).1;
@@ -802,7 +968,7 @@ pub fn resolve_cnvs(segs: &[Segment], min_overlap: f64) -> Vec<Segment> {
 }
 
 /// Closed bp intervals per chromosome, sorted by `(chrom, start)`.
-type Ranges = Vec<(u32, u64, u64)>;
+pub(crate) type Ranges = Vec<(u32, u64, u64)>;
 
 /// Union of closed intervals, merging overlapping and adjacent ones
 /// (`GenomicRanges::reduce`).
@@ -814,7 +980,7 @@ type Ranges = Vec<(u32, u64, u64)>;
 /// ### Returns
 ///
 /// Disjoint sorted intervals.
-fn reduce_ranges(mut iv: Ranges) -> Ranges {
+pub(crate) fn reduce_ranges(mut iv: Ranges) -> Ranges {
     iv.sort_unstable();
     let mut out: Ranges = Vec::with_capacity(iv.len());
     for (c, s, e) in iv {
@@ -836,7 +1002,7 @@ fn reduce_ranges(mut iv: Ranges) -> Ranges {
 /// ### Returns
 ///
 /// Disjoint sorted intervals.
-fn setdiff_ranges(x: Ranges, y: Ranges) -> Ranges {
+pub(crate) fn setdiff_ranges(x: Ranges, y: Ranges) -> Ranges {
     let x = reduce_ranges(x);
     let y = reduce_ranges(y);
     let mut out = Vec::new();
@@ -864,7 +1030,7 @@ fn setdiff_ranges(x: Ranges, y: Ranges) -> Ranges {
 /// ### Returns
 ///
 /// `(chrom, lo, hi)` per chromosome, or an input error.
-fn genome_runs(genome: &Genome) -> Result<Vec<(u32, usize, usize)>, CnvErrors> {
+pub(crate) fn genome_runs(genome: &Genome) -> Result<Vec<(u32, usize, usize)>, CnvErrors> {
     check_lens(genome.chrom.len(), &[("pos", genome.pos.len())])?;
     let runs = chrom_runs(genome.chrom)?;
     for &(lo, hi) in &runs {
@@ -1420,6 +1586,7 @@ mod tests {
                     p_bamp: 0.0,
                     p_bdel: 0.0,
                     state_post: PostState::Amp,
+                    allele: None,
                 });
                 Segment {
                     bulk: Some(r[0].parse().unwrap()),
@@ -1508,6 +1675,7 @@ mod tests {
             p_loh: p[3],
             p_bamp: p[4],
             state_post: st,
+            allele: None,
         };
         let seg = |chrom: u32, state: CnState, retest: Option<Retest>| Segment {
             bulk: None,
@@ -1563,6 +1731,61 @@ mod tests {
                 assert_eq!(r[3], "NA");
             }
         }
+    }
+
+    #[test]
+    fn test_resolve_cnvs_winner_by_llr_x_plus_y_vs_numbat() {
+        let segs: Vec<Segment> = read_tsv("aseg_winner_in.tsv")
+            .iter()
+            .map(|r| Segment {
+                bulk: Some(r[0].parse().unwrap()),
+                chrom: r[1].parse().unwrap(),
+                seg: 0,
+                lo: r[7].parse().unwrap(),
+                hi: r[8].parse::<u32>().unwrap() + 1,
+                start: r[5].parse().unwrap(),
+                end: r[6].parse().unwrap(),
+                n_genes: 0,
+                state: cn(&r[3]),
+                retest: Some(Retest {
+                    phi_hat: 1.0,
+                    s_phi: 0.0,
+                    llr: num(&r[9]),
+                    llr_x: num(&r[10]),
+                    p_neu: 0.0,
+                    p_loh: 0.0,
+                    p_amp: 0.0,
+                    p_del: 0.0,
+                    p_bamp: 0.0,
+                    p_bdel: 0.0,
+                    state_post: post(&r[4]),
+                    allele: Some(AlleleTest {
+                        n_snps: 0,
+                        theta_hat: 0.0,
+                        theta_mle: 0.0,
+                        theta_sigma: 0.0,
+                        llr_y: num(&r[11]),
+                    }),
+                }),
+            })
+            .collect();
+        let kept = resolve_cnvs(&segs, 0.45);
+        let want = read_tsv("aseg_winner_out.tsv");
+        assert_eq!(kept.len(), want.len());
+        for (s, w) in kept.iter().zip(&want) {
+            assert_eq!(s.bulk, Some(w[0].parse().unwrap()), "{w:?}");
+            assert_eq!(
+                (s.chrom, s.start, s.end),
+                (
+                    w[1].parse().unwrap(),
+                    w[2].parse().unwrap(),
+                    w[3].parse().unwrap()
+                )
+            );
+        }
+        // by LLR_x alone bulk 1 would win chr 1
+        assert_eq!(kept[0].bulk, Some(2));
+        assert!(segs[0].retest.unwrap().llr_x > segs[1].retest.unwrap().llr_x);
     }
 
     #[test]

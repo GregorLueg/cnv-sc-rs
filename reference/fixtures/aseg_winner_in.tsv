@@ -1,0 +1,5 @@
+sample	CHROM	seg	cnv_state	cnv_state_post	seg_start	seg_end	seg_start_index	seg_end_index	LLR	LLR_x	LLR_y
+1	1	1a	del_1	del	1000	9000	10	90	40	30	5
+2	1	1b	del_1	loh	1500	9500	14	95	30	10	40
+1	2	2a	amp_1	amp	5000	8000	100	160	20	12	0
+2	2	2a	amp_1	amp	5200	8100	102	161	25	15	0

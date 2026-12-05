@@ -512,18 +512,30 @@ Positions per bulk and chromosome, sorted by position:
 - one per SNP of 12.2, at `pos`;
 - one per expressed gene of 7.2 with no SNP in this bulk, at `gene_start`.
 
-A SNP whose gene is not among the bulk's expressed genes (7.2 filters) gets
-no gene. A gene with several SNPs carries its expression term on its first
-SNP by position; the others are allele-only. Gene-only positions have
+At the same position SNPs come first, then genes: `arrange(CHROM, POS)` is
+stable and the `full_join` lists the SNP rows before the gene rows it
+appends. Genes at the same start keep the global gene order (numbat: its
+GTF order).
+
+A SNP whose gene did not pass `filter_genes` (2.2) gets no gene. A SNP
+whose gene passed 2.2 but not the `|logFC|` filter (7.2 step 6) is
+**dropped**: after the join its `lambda_ref` is `NA` and
+`filter(lambda_ref != 0 | is.na(gene))` (N/R/utils.R:386) drops `NA` rows.
+That happens after 12.2, so the `p_s` of the remaining SNPs still spans the
+dropped ones. A gene with several SNPs carries its expression term on its
+first SNP by position; the others are allele-only. Gene-only positions have
 `p_s = 0`. A SNP keeps the `p_s` of 12.2, so genes between two SNPs don't
-change it. Positions whose gene has `lambda == 0` are dropped
-(N/R/utils.R:386).
+change it. Genes with `lambda == 0` never pass 2.2.
 
 Each position `i` has an optional expression observation `(Y_i, lambda_i)`
-and an optional allele observation `(pAD_i, DP_i)`.
+and an optional allele observation `(pAD_i, DP_i)`. On this sequence
+`n_genes` of 6.2 and 6.3 counts distinct genes, not positions
+(N/R/utils.R:968).
 
-Consensus overlap (6.5) runs on a global position index: all positions of
-all bulks merged in genomic order (**Deviation D10**).
+Consensus overlap (6.5) runs on a global position index: all annotated
+genes (at their start) and all SNPs of the table merged in genomic order,
+built once (**Deviation D10**). A bulk's positions are a strictly
+increasing subset. Without SNPs the index is the global gene index.
 
 ### 12.4 Beta-binomial (H/src/bbinom.cpp:61-99)
 
@@ -560,10 +572,13 @@ bulks of 7.1 together (`common_diploid = TRUE`, N/R/main.R:820) with
 3. Non-neu segments of all bulks are unioned into intervals on position.
    Neutral runs (min to max position of each `neu` segment) are unioned
    too, and `fill_neu_segs` (6.5 step 3) builds one partition. Each bulk's
-   positions are assigned to its segments.
-4. Balanced candidates: partition segments that are `neu` in a bulk, kept
-   if in some bulk they hold more than 50 SNPs with `DP >= 5` and more than
-   50 positions with a gene.
+   positions are assigned to its segments; positions outside every segment
+   are dropped (`annot_consensus` is an inner join).
+4. Balanced candidates: partition segments from the neutral fill, never
+   from the imbalanced union. After `annot_consensus` the rows' `cnv_state`
+   is the partition's label (N/R/utils.R:1188-1199), so the counts run over
+   all of a bulk's positions in the segment. Kept if in some bulk they hold
+   more than 50 SNPs with `DP >= 5` and more than 50 positions with a gene.
 5. No candidate: every segment is diploid. One candidate: it is diploid.
    Otherwise:
    - Per bulk and pair `(i, j)` of candidates: Welch two-sample t-test of
@@ -665,7 +680,10 @@ segment:
    sits on the major haplotype.
 
 The retest on consensus (6.6) runs 12.8 per bulk and consensus segment,
-with step 1 using the bulk's Viterbi phases from its own HMM run.
+with step 1 using the bulk's Viterbi phases from its own HMM run. numbat
+runs step 9 there before 6.6 sets `LLR < min_LLR` to `neu`; that only
+changes segments that cannot win the second consensus, so 12.9 sees the
+same haplotypes either way.
 
 ### 12.9 Per-cell allele and joint posteriors (N/R/main.R:1451-1613)
 

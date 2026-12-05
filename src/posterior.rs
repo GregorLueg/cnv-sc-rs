@@ -565,6 +565,7 @@ mod tests {
             p_bamp: p[3],
             p_bdel: p[4],
             state_post: post,
+            allele: None,
         });
         Segment {
             bulk: Some(0),
