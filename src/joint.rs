@@ -58,7 +58,7 @@ impl SnpTable<'_> {
     /// ### Returns
     ///
     /// `Ok(())` or an input error.
-    fn check(&self) -> Result<(), CnvErrors> {
+    pub(crate) fn check(&self) -> Result<(), CnvErrors> {
         check_lens(
             self.len(),
             &[

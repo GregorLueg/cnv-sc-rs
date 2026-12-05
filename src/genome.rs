@@ -1,5 +1,6 @@
 //! Gene coordinates, genomic order and chromosome ranges (SPEC 1), plus the
-//! cells x genes CSR count view every stage reads.
+//! cells x genes CSR count view every stage reads, and its cells x SNPs
+//! allele counterpart (SPEC 12.1).
 //!
 //! Genes arrive in the caller's order. [`GenomeOrder`] sorts them once by
 //! (chromosome, start, end, caller index); all per-gene vectors downstream
@@ -304,6 +305,273 @@ impl CellBlocks for CsrCounts<'_> {
     }
 }
 
+///////////////
+// AlleleCsr //
+///////////////
+
+/// Cells x SNPs allele counts in CSR (SPEC 12.1): one index stream, two
+/// value arrays. SNP indices refer to the [`crate::joint::SnpTable`], which
+/// is in genomic order, so a row read left to right is in position order.
+#[derive(Clone, Copy, Debug)]
+pub struct AlleleCsr<'a> {
+    /// Row offsets, length `n_cells + 1`
+    pub indptr: &'a [u32],
+    /// SNP index per nonzero, strictly increasing within a row, `< n_snps`
+    pub indices: &'a [u32],
+    /// Alt allele count per nonzero
+    pub ad: &'a [u32],
+    /// Total depth per nonzero, `>= ad`
+    pub dp: &'a [u32],
+    /// Number of SNPs (columns)
+    pub n_snps: usize,
+}
+
+impl<'a> AlleleCsr<'a> {
+    /// Validate and wrap a CSR allele count matrix.
+    ///
+    /// ### Params
+    ///
+    /// * `indptr` - Row offsets, length `n_cells + 1`, non-decreasing, from 0
+    /// * `indices` - SNP index per nonzero, strictly increasing within a row
+    /// * `ad` - Alt allele count per nonzero
+    /// * `dp` - Depth per nonzero; an entry with `dp = 0` counts as absent
+    /// * `n_snps` - Number of SNPs
+    ///
+    /// ### Returns
+    ///
+    /// The view, or [`CnvErrors::InvalidCounts`] / [`CnvErrors::ShapeMismatch`].
+    pub fn new(
+        indptr: &'a [u32],
+        indices: &'a [u32],
+        ad: &'a [u32],
+        dp: &'a [u32],
+        n_snps: usize,
+    ) -> Result<Self, CnvErrors> {
+        if indptr.is_empty() || indptr[0] != 0 {
+            return Err(CnvErrors::InvalidCounts {
+                what: "allele indptr must start at 0",
+            });
+        }
+        if indptr.windows(2).any(|w| w[0] > w[1]) {
+            return Err(CnvErrors::InvalidCounts {
+                what: "allele indptr decreases",
+            });
+        }
+        let nnz = *indptr.last().expect("non-empty") as usize;
+        for (what, len) in [
+            ("allele indices", indices.len()),
+            ("ad", ad.len()),
+            ("dp", dp.len()),
+        ] {
+            if len != nnz {
+                return Err(CnvErrors::ShapeMismatch {
+                    what,
+                    expected: nnz,
+                    got: len,
+                });
+            }
+        }
+        if indices.iter().any(|&j| j as usize >= n_snps) {
+            return Err(CnvErrors::InvalidCounts {
+                what: "SNP index out of range",
+            });
+        }
+        if ad.iter().zip(dp).any(|(a, d)| a > d) {
+            return Err(CnvErrors::InvalidCounts {
+                what: "AD exceeds DP",
+            });
+        }
+        let unsorted = indptr.par_windows(2).any(|w| {
+            indices[w[0] as usize..w[1] as usize]
+                .windows(2)
+                .any(|p| p[0] >= p[1])
+        });
+        if unsorted {
+            return Err(CnvErrors::InvalidCounts {
+                what: "SNP indices not strictly increasing within a cell",
+            });
+        }
+        Ok(Self {
+            indptr,
+            indices,
+            ad,
+            dp,
+            n_snps,
+        })
+    }
+
+    /// Number of cells.
+    ///
+    /// ### Returns
+    ///
+    /// Rows of the matrix.
+    #[inline]
+    pub fn n_cells(&self) -> usize {
+        self.indptr.len() - 1
+    }
+
+    /// Nonzeros of one cell.
+    ///
+    /// ### Params
+    ///
+    /// * `c` - Cell index
+    ///
+    /// ### Returns
+    ///
+    /// `(SNP indices, ad, dp)`, SNPs ascending.
+    #[inline]
+    pub fn row(&self, c: usize) -> (&'a [u32], &'a [u32], &'a [u32]) {
+        let (lo, hi) = (self.indptr[c] as usize, self.indptr[c + 1] as usize);
+        (&self.indices[lo..hi], &self.ad[lo..hi], &self.dp[lo..hi])
+    }
+
+    /// Per-SNP `(AD, DP)` sums over a set of cells, the pseudobulk of
+    /// SPEC 12.2 step 1.
+    ///
+    /// Integer sums, so exact and independent of the thread count.
+    ///
+    /// ### Params
+    ///
+    /// * `cells` - Cells to sum over; `None` for all
+    ///
+    /// ### Returns
+    ///
+    /// `(ad, dp)` sums per SNP, or an error for an out-of-range cell.
+    pub fn snp_sums(&self, cells: Option<&[u32]>) -> Result<(Vec<u64>, Vec<u64>), CnvErrors> {
+        let n = self.n_snps;
+        let zero = || (vec![0u64; n], vec![0u64; n]);
+        let add = |mut acc: (Vec<u64>, Vec<u64>), c: usize| {
+            let (idx, ad, dp) = self.row(c);
+            for ((&j, &a), &d) in idx.iter().zip(ad).zip(dp) {
+                acc.0[j as usize] += a as u64;
+                acc.1[j as usize] += d as u64;
+            }
+            acc
+        };
+        let merge = |mut a: (Vec<u64>, Vec<u64>), b: (Vec<u64>, Vec<u64>)| {
+            a.0.iter_mut().zip(&b.0).for_each(|(x, y)| *x += y);
+            a.1.iter_mut().zip(&b.1).for_each(|(x, y)| *x += y);
+            a
+        };
+        Ok(match cells {
+            None => (0..self.n_cells())
+                .into_par_iter()
+                .fold(zero, add)
+                .reduce(zero, merge),
+            Some(cells) => {
+                self.check_cells(cells)?;
+                cells
+                    .par_iter()
+                    .fold(zero, |acc, &c| add(acc, c as usize))
+                    .reduce(zero, merge)
+            }
+        })
+    }
+
+    /// Check that every cell index is in range.
+    ///
+    /// ### Params
+    ///
+    /// * `cells` - Cell indices
+    ///
+    /// ### Returns
+    ///
+    /// `Ok`, or [`CnvErrors::InvalidParameter`] naming the first bad index.
+    pub(crate) fn check_cells(&self, cells: &[u32]) -> Result<(), CnvErrors> {
+        match cells.iter().find(|&&c| c as usize >= self.n_cells()) {
+            Some(&c) => Err(CnvErrors::InvalidParameter {
+                name: "cells",
+                value: c.to_string(),
+                expected: "cell indices below n_cells of the allele counts",
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// View of cells `lo..hi` without copying; row 0 of the view is cell `lo`.
+    ///
+    /// ### Params
+    ///
+    /// * `lo` - First cell
+    /// * `hi` - One past the last cell, `<= n_cells`
+    ///
+    /// ### Returns
+    ///
+    /// The view; its `indptr` indexes the full `indices`, `ad` and `dp`.
+    fn rows(&self, lo: usize, hi: usize) -> AlleleCsr<'a> {
+        AlleleCsr {
+            indptr: &self.indptr[lo..=hi],
+            ..*self
+        }
+    }
+}
+
+//////////////////
+// AlleleBlocks //
+//////////////////
+
+/// A source of allele counts read in contiguous cell blocks, the allele
+/// counterpart of [`CellBlocks`] on the same cell axis (SPEC 10, 12.1).
+pub trait AlleleBlocks: Sync {
+    /// Number of cells.
+    ///
+    /// ### Returns
+    ///
+    /// The count.
+    fn n_cells(&self) -> usize;
+
+    /// Number of SNPs.
+    ///
+    /// ### Returns
+    ///
+    /// The count.
+    fn n_snps(&self) -> usize;
+
+    /// Run `f` on cells `lo..hi` as allele counts whose row 0 is cell `lo`.
+    ///
+    /// ### Params
+    ///
+    /// * `lo` - First cell
+    /// * `hi` - One past the last cell, `<= n_cells`
+    /// * `f` - Work on the block
+    ///
+    /// ### Returns
+    ///
+    /// `f`'s result, or a read error from the source.
+    fn with_block<R>(
+        &self,
+        lo: usize,
+        hi: usize,
+        f: impl FnOnce(&AlleleCsr<'_>) -> Result<R, CnvErrors>,
+    ) -> Result<R, CnvErrors>;
+}
+
+impl AlleleBlocks for AlleleCsr<'_> {
+    fn n_cells(&self) -> usize {
+        AlleleCsr::n_cells(self)
+    }
+
+    fn n_snps(&self) -> usize {
+        self.n_snps
+    }
+
+    fn with_block<R>(
+        &self,
+        lo: usize,
+        hi: usize,
+        f: impl FnOnce(&AlleleCsr<'_>) -> Result<R, CnvErrors>,
+    ) -> Result<R, CnvErrors> {
+        if lo > hi || hi > AlleleCsr::n_cells(self) {
+            return Err(CnvErrors::InvalidParameter {
+                name: "block",
+                value: format!("{lo}..{hi}"),
+                expected: "a range within 0..n_cells",
+            });
+        }
+        f(&self.rows(lo, hi))
+    }
+}
+
 /////////////////
 // GenomeOrder //
 /////////////////
@@ -519,6 +787,25 @@ mod tests {
         assert_eq!(m.gene_sums(None).unwrap(), vec![1, 0, 9]);
         assert_eq!(m.gene_sums(Some(&[1])).unwrap(), vec![0, 0, 5]);
         assert!(m.gene_sums(Some(&[2])).is_err());
+    }
+
+    #[test]
+    fn test_allele_csr_validates_and_blocks() {
+        // unsorted row, ad > dp, index out of range
+        assert!(AlleleCsr::new(&[0, 2], &[1, 0], &[0, 0], &[1, 1], 3).is_err());
+        assert!(AlleleCsr::new(&[0, 1], &[0], &[2], &[1], 3).is_err());
+        assert!(AlleleCsr::new(&[0, 1], &[3], &[0], &[1], 3).is_err());
+        let m = AlleleCsr::new(&[0, 2, 3], &[0, 2, 2], &[1, 0, 3], &[2, 1, 4], 3).unwrap();
+        let (ad, dp) = m.snp_sums(None).unwrap();
+        assert_eq!((ad, dp), (vec![1, 0, 3], vec![2, 0, 5]));
+        let row1 = m
+            .with_block(1, 2, |b| {
+                assert_eq!(AlleleBlocks::n_cells(b), 1);
+                Ok(b.row(0).2.to_vec())
+            })
+            .unwrap();
+        assert_eq!(row1, vec![4]);
+        assert!(m.with_block(1, 3, |_| Ok(())).is_err());
     }
 
     #[test]

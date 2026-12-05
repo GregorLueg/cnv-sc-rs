@@ -41,7 +41,7 @@ pub const COL_AMP: usize = 3;
 pub const POST_USE_LOH_NEU_FRAC: f64 = 0.05;
 
 /// Segment state priors below this are set to 0 (N/R/main.R:1400-1403).
-const PRIOR_FLOOR: f64 = 0.05;
+pub(crate) const PRIOR_FLOOR: f64 = 0.05;
 
 /// The `phi` values of SPEC 8.4, in the order `l11, l10, l21, l31, l00`.
 const POST_PHIS: [f64; 5] = [1.0, 0.5, 1.5, 2.0, 0.25];
@@ -105,24 +105,44 @@ impl CellPosteriors {
     ///
     /// Entropy in bits per segment column.
     pub fn entropy(&self) -> Vec<f64> {
-        let n_seg = self.segs.len();
-        (0..n_seg)
-            .into_par_iter()
-            .map(|s| {
-                let (mut sum, mut k) = (0.0f64, 0usize);
-                for c in 0..self.cells.len() {
-                    let p = self.p_cnv(c, s);
-                    if p.is_nan() {
-                        continue;
-                    }
-                    let h = |q: f64| if q > 0.0 { -q * q.log2() } else { 0.0 };
-                    sum += h(p) + h(1.0 - p);
-                    k += 1;
-                }
-                if k == 0 { f64::NAN } else { sum / k as f64 }
-            })
-            .collect()
+        mean_entropy(self.cells.len(), self.segs.len(), |c, s| self.p_cnv(c, s))
     }
+}
+
+/// Mean binary entropy per segment column over the cells with a non-`NaN`
+/// probability, `0 * log 0 = 0` (numbat's `binary_entropy`,
+/// N/R/utils.R:1831-1835).
+///
+/// ### Params
+///
+/// * `n_cells` - Rows
+/// * `n_seg` - Segment columns
+/// * `p` - Probability of a cell and column
+///
+/// ### Returns
+///
+/// Entropy in bits per column; `NaN` for a column without cells.
+pub(crate) fn mean_entropy(
+    n_cells: usize,
+    n_seg: usize,
+    p: impl Fn(usize, usize) -> f64 + Sync,
+) -> Vec<f64> {
+    (0..n_seg)
+        .into_par_iter()
+        .map(|s| {
+            let (mut sum, mut k) = (0.0f64, 0usize);
+            for c in 0..n_cells {
+                let p = p(c, s);
+                if p.is_nan() {
+                    continue;
+                }
+                let h = |q: f64| if q > 0.0 { -q * q.log2() } else { 0.0 };
+                sum += h(p) + h(1.0 - p);
+                k += 1;
+            }
+            if k == 0 { f64::NAN } else { sum / k as f64 }
+        })
+        .collect()
 }
 
 /// The state a consensus segment carries into the posteriors: its retest
@@ -163,6 +183,8 @@ struct Scratch {
     y: Vec<u32>,
     /// Gathered counts of one gene set
     ys: Vec<u32>,
+    /// Expression loglikelihoods per segment column, [`POST_PHIS`] order
+    ls: Vec<[f64; 5]>,
 }
 
 /// Whether the per-cell baseline includes `loh` segments (SPEC 8.3).
@@ -173,7 +195,8 @@ struct Scratch {
 ///
 /// ### Params
 ///
-/// * `consensus` - Consensus segments
+/// * `consensus` - Consensus segments on global gene indices (with alleles,
+///   through [`crate::allele_posterior::segments_on_genes`])
 ///
 /// ### Returns
 ///
@@ -210,7 +233,8 @@ pub fn posterior_use_loh(consensus: &[Segment]) -> bool {
 /// * `profiles` - Reference profiles, genomic order
 /// * `cells` - Cells to score
 /// * `refs` - Reference profile per entry of `cells`
-/// * `consensus` - Consensus segments with retest and (multi-state) priors
+/// * `consensus` - Consensus segments on global gene indices, with retest
+///   and (multi-state) priors
 /// * `use_loh` - Whether LOH-labelled neutral segments join the baseline
 ///
 /// ### Returns
@@ -226,6 +250,50 @@ pub fn cell_posteriors(
     consensus: &[Segment],
     use_loh: bool,
 ) -> Result<CellPosteriors, CnvErrors> {
+    let noop = |_: usize, _: Option<&[[f64; 5]]>, _: &mut [f32]| {};
+    expression_pass(
+        counts, order, profiles, cells, refs, consensus, use_loh, 0, 0.0, noop,
+    )
+    .map(|(post, _)| post)
+}
+
+/// The cell pass of [`cell_posteriors`] with a per-cell hook for the allele
+/// and joint terms (SPEC 12.9).
+///
+/// After a cell is scored, `extra` gets its row, the five expression
+/// loglikelihoods per segment column (`None` for an unfitted cell) and the
+/// cell's `extra_len` slots of the extra output. The tier 0 output is
+/// computed exactly as without the hook.
+///
+/// ### Params
+///
+/// * `counts` - Count matrix, caller gene order
+/// * `order` - Genomic order of the genes
+/// * `profiles` - Reference profiles, genomic order
+/// * `cells` - Cells to score
+/// * `refs` - Reference profile per entry of `cells`
+/// * `consensus` - Consensus segments on global gene indices
+/// * `use_loh` - Whether LOH-labelled neutral segments join the baseline
+/// * `extra_len` - Extra output slots per cell
+/// * `fill` - Initial value of the extra slots
+/// * `extra` - Hook `(row, l per column in POST_PHIS order, slots)`
+///
+/// ### Returns
+///
+/// The posteriors and the `cells x extra_len` extra output.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn expression_pass<X: Copy + Send + Sync>(
+    counts: &CsrCounts,
+    order: &GenomeOrder,
+    profiles: &Profiles,
+    cells: &[u32],
+    refs: &[u32],
+    consensus: &[Segment],
+    use_loh: bool,
+    extra_len: usize,
+    fill: X,
+    extra: impl Fn(usize, Option<&[[f64; 5]]>, &mut [X]) + Sync,
+) -> Result<(CellPosteriors, Vec<X>), CnvErrors> {
     if refs.len() != cells.len() {
         return Err(CnvErrors::ShapeMismatch {
             what: "refs",
@@ -299,20 +367,28 @@ pub fn cell_posteriors(
     let mut log_odds = vec![0.0f32; cells.len() * n_seg * N_LOG_ODDS];
     let mut mu = vec![f32::NAN; cells.len()];
     let mut sigma = vec![f32::NAN; cells.len()];
+    let mut extra_out = vec![fill; cells.len() * extra_len];
     let row_len = n_seg * N_LOG_ODDS;
     let rows: Vec<(usize, &mut [f32])> = if row_len == 0 {
         Vec::new()
     } else {
         log_odds.chunks_exact_mut(row_len).enumerate().collect()
     };
+    let extra_rows: Vec<&mut [X]> = if extra_len == 0 {
+        (0..rows.len()).map(|_| <&mut [X]>::default()).collect()
+    } else {
+        extra_out.chunks_exact_mut(extra_len).collect()
+    };
     let fits: Vec<(f32, f32)> = rows
         .into_par_iter()
+        .zip(extra_rows)
         .map_init(
             || Scratch {
                 y: vec![0u32; n_genes],
                 ys: Vec::new(),
+                ls: vec![[0.0; 5]; n_seg],
             },
-            |sc, (row, out)| {
+            |sc, ((row, out), slots)| {
                 let c = cells[row] as usize;
                 let rg = &ref_genes[refs[row] as usize];
                 let (idx, val) = counts.row(c);
@@ -327,6 +403,7 @@ pub fn cell_posteriors(
                 if res.is_none() {
                     out.fill(f32::NAN);
                 }
+                extra(row, res.map(|_| &sc.ls[..]), slots);
                 res.unwrap_or((f32::NAN, f32::NAN))
             },
         )
@@ -335,13 +412,16 @@ pub fn cell_posteriors(
         mu[i] = m;
         sigma[i] = s;
     }
-    Ok(CellPosteriors {
-        cells: cells.to_vec(),
-        segs,
-        log_odds,
-        mu,
-        sigma,
-    })
+    Ok((
+        CellPosteriors {
+            cells: cells.to_vec(),
+            segs,
+            log_odds,
+            mu,
+            sigma,
+        },
+        extra_out,
+    ))
 }
 
 /// Score one cell into its output row (SPEC 8.3 to 8.6).
@@ -376,6 +456,7 @@ fn score_cell(
         sc.ys.extend(rg.seg[s].iter().map(|&g| sc.y[g as usize]));
         let l = l_lnpois_multi(&sc.ys, &rg.seg_lambda[s], d, fit.mu, fit.sigma, &POST_PHIS).ok()?;
         let (l11, l10, l21, l31, l00) = (l[0], l[1], l[2], l[3], l[4]);
+        sc.ls[s] = [l11, l10, l21, l31, l00];
         let [p_loh, p_del, p_amp, p_bamp, p_bdel] = *pi;
         // N/R/main.R:1415-1442; ln(0) = -inf drops a state
         let z_n = l11 + ln_half;
@@ -420,6 +501,50 @@ pub struct ClonePosterior {
     pub p_tumour: Vec<f32>,
 }
 
+/// The genotype list of SPEC 9 step 2: the normal (empty) genotype first,
+/// then each distinct non-empty genotype, events sorted and deduplicated.
+///
+/// ### Params
+///
+/// * `genotypes` - Genotypes as given
+///
+/// ### Returns
+///
+/// The list.
+pub(crate) fn clone_genotypes(genotypes: &[Vec<GenotypeEvent>]) -> Vec<Vec<GenotypeEvent>> {
+    let mut gts: Vec<Vec<GenotypeEvent>> = vec![Vec::new()];
+    for g in genotypes {
+        let mut g = g.clone();
+        g.sort_unstable();
+        g.dedup();
+        if !gts.contains(&g) {
+            gts.push(g);
+        }
+    }
+    gts
+}
+
+/// Log prior of each genotype (SPEC 9 step 3, N/R/main.R:1042).
+///
+/// ### Params
+///
+/// * `k` - Number of genotypes, normal first
+///
+/// ### Returns
+///
+/// `ln 0.5` for normal, `ln(0.5 / (k - 1))` for the others.
+pub(crate) fn clone_ln_prior(k: usize) -> Vec<f64> {
+    (0..k)
+        .map(|i| {
+            if i == 0 || k == 1 {
+                0.5f64.ln()
+            } else {
+                (0.5 / (k - 1) as f64).ln()
+            }
+        })
+        .collect()
+}
+
 /// Tree-free clone posterior (SPEC 9, D8).
 ///
 /// Prior 0.5 on the normal genotype and `0.5 / (n - 1)` on each other;
@@ -436,25 +561,9 @@ pub struct ClonePosterior {
 ///
 /// The clone posterior.
 pub fn clone_posterior(post: &CellPosteriors, genotypes: &[Vec<GenotypeEvent>]) -> ClonePosterior {
-    let mut gts: Vec<Vec<GenotypeEvent>> = vec![Vec::new()];
-    for g in genotypes {
-        let mut g = g.clone();
-        g.sort_unstable();
-        g.dedup();
-        if !gts.contains(&g) {
-            gts.push(g);
-        }
-    }
+    let gts = clone_genotypes(genotypes);
     let k = gts.len();
-    let ln_prior: Vec<f64> = (0..k)
-        .map(|i| {
-            if i == 0 || k == 1 {
-                0.5f64.ln()
-            } else {
-                (0.5 / (k - 1) as f64).ln()
-            }
-        })
-        .collect();
+    let ln_prior = clone_ln_prior(k);
     let n = post.cells.len();
     let mut prob = vec![0.0f32; n * k];
     let best: Vec<(u32, f32)> = prob
