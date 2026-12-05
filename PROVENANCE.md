@@ -23,6 +23,13 @@ hahmmr's `logSumExp` (`src/hmm.cpp`, from seqHMM) and numbat's `log1mexp`
 maths (SPEC 12.4 for the beta-binomial), not from those files, and never
 open the GPL packages.
 
+## GPL software run by the oracle
+
+The R oracle in `reference/` runs numbat's MIT functions, and some of them
+call igraph (GPL-2+), e.g. `igraph::maximal.cliques` in
+`find_common_diploid`. igraph is run to produce fixture numbers and is never
+read or ported; our clique search is written from Bron and Kerbosch.
+
 ## scistreer: off limits
 
 scistreer is **GPL-3**. A port would be a derivative work and could not be

@@ -613,15 +613,13 @@ Decided by the owner, 2026-12-05:
 5. **RNG:** reuse the seeded generator a sibling crate (bonsai-rs, milk-rs)
    already depends on; no new crate. Check which before implementing.
 
-Still open:
-
-6. **igraph in the oracle library.** igraph and tidygraph are needed to run
-   numbat's glue; igraph is GPL-2+. Running it to produce fixtures is not
-   reading it, but PROVENANCE should say so. OK to install into
-   `reference/.rlib`?
-7. **Compression features:** raw log-odds (bound of 5.3 holds) or log-odds
-   clipped to e.g. `+-5` (more compression, bound only on unclipped
-   entries)?
+6. **Oracle for the glue (section 6):** numbat's MIT glue is run in R on
+   small hand-built trees to produce fixtures. igraph (GPL-2+) and
+   tidygraph are already in the system R library and are run, never read;
+   PROVENANCE says so.
+7. **Compression features:** raw log-odds by default (the bound of 5.3
+   holds). The clip is a parameter, and the gating experiment (5.5) runs
+   raw, `+-10` and `+-5`.
 
 ## 10. References
 

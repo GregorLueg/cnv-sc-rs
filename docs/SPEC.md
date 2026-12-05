@@ -470,6 +470,7 @@ Defaults (N/R/main.R:68-77):
 | D13 | iteration 2 regroups cells by the clone posterior argmax (12.10) | numbat regroups by clades of the scistreer tree |
 | D14 | maximal cliques in 12.5 are ordered by their sorted member lists | numbat inherits igraph's order; only matters on exact ties |
 | D15 | bulks with no allele data stay in as expression-only joint sequences | numbat drops them in `run_group_hmms` (N/R/main.R:805); keeping them costs nothing and real allele data always reach every bulk |
+| D16 | a SNP without `haplo_post` (single-SNP winning segment) is skipped in 12.9 | numbat keeps it as NA, which zeroes the cell's whole allele term in `get_clone_post` and can drop a neighbour in the 250 bp filter |
 
 ## 12. Tier 1: alleles
 
@@ -700,6 +701,9 @@ same haplotypes either way.
 Haplotypes: for each non-neu consensus segment, `haplo_post` of its SNPs
 from the bulk that won the segment in the second consensus (6.5 after
 6.6). Only that bulk's SNPs.
+
+A segment whose winning bulk has a single SNP in it gets no `classify_alleles`
+call, so that SNP has no `haplo_post`. We skip it (**Deviation D16**).
 
 Per cell `c`, over SNPs with a `haplo_post` (`get_allele_post`):
 1. `major = ad` if `haplo_post == major`, else `dp - ad`.
