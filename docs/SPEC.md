@@ -629,10 +629,13 @@ segment:
 2. `theta_hat = sum major / (sum major + sum minor) - 0.5`.
 3. `approx_theta_post` (N/R/utils.R:1450-1479): with <= 10 SNPs,
    `theta_mle = 0`, `theta_sigma = 0`. Otherwise maximise `L(theta)` (12.7)
-   on `[0.001, 0.499]` from `theta_hat`; `theta_sigma = sqrt(1 / H)` with
-   `H = -L''(theta_mle)`, non-finite gives 0. numbat's `H` is `optim`'s
-   finite-difference Hessian, so parity is on `theta_mle` and
-   `theta_sigma` to a tolerance stated in the test.
+   on `[0.001, 0.499]`. numbat runs L-BFGS-B from `theta_hat`; we run
+   Brent, which needs no start and agrees whenever `L` is unimodal on the
+   interval. `theta_sigma = sqrt(1 / H)`, NaN gives 0. `H` is what
+   `optim(hessian = TRUE)` computes, checked in R: the central second
+   difference `-(L(x + 2h) - 2 L(x) + L(x - 2h)) / (4 h^2)` with `h = 1e-3`,
+   unclamped at the bounds. Parity: `theta_mle` to 1e-5, `theta_sigma` to
+   1e-3 relative, and `LLR_y` at our `theta_mle` not below R's.
 4. `phi_mle`, `phi_sigma` as 4.5.
 5. `R(l, u)` as 6.4, including the `1` when `sigma = 0`
    (N/R/utils.R:1814-1819):

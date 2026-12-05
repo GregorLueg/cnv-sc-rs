@@ -1,6 +1,122 @@
-//! Bounded 1-D maximisation for concave objectives.
+//! Bounded 1-D maximisation: safeguarded Newton for concave objectives with
+//! derivatives, Brent's method for unimodal ones without.
 
 use crate::errors::CnvErrors;
+
+/// Maximum of a unimodal function on `[lo, hi]` by Brent's method.
+///
+/// Golden-section steps safeguarded with parabolic interpolation; needs
+/// function values only. The bounds themselves are never evaluated, so a
+/// maximum on a bound is approached to within `tol`.
+///
+/// ### Params
+///
+/// * `f` - Objective
+/// * `lo` - Lower bound
+/// * `hi` - Upper bound, `> lo`
+/// * `tol` - Absolute tolerance on the maximiser; a relative
+///   `sqrt(f64::EPSILON)` is added, below which function values cannot
+///   resolve the optimum
+/// * `max_iter` - Iteration cap
+/// * `what` - Name for the error message
+///
+/// ### Returns
+///
+/// `(x, f(x))` at the maximiser, or [`CnvErrors::NonConvergence`].
+///
+/// ### References
+///
+/// Brent, *Algorithms for Minimization without Derivatives*, Prentice-Hall,
+/// 1973, chapter 5.
+pub fn maximise_1d<F>(
+    mut f: F,
+    lo: f64,
+    hi: f64,
+    tol: f64,
+    max_iter: usize,
+    what: &'static str,
+) -> Result<(f64, f64), CnvErrors>
+where
+    F: FnMut(f64) -> f64,
+{
+    // Minimise -f.
+    let golden = 0.5 * (3.0 - 5f64.sqrt());
+    let eps = f64::EPSILON.sqrt();
+    let (mut a, mut b) = (lo, hi);
+    let mut x = a + golden * (b - a);
+    let (mut w, mut v) = (x, x);
+    let mut fx = -f(x);
+    let (mut fw, mut fv) = (fx, fx);
+    let (mut d, mut e) = (0.0_f64, 0.0_f64);
+    for _ in 0..max_iter {
+        let m = 0.5 * (a + b);
+        let tol1 = eps * x.abs() + tol / 3.0;
+        let tol2 = 2.0 * tol1;
+        if (x - m).abs() <= tol2 - 0.5 * (b - a) {
+            return Ok((x, -fx));
+        }
+        let mut parabolic = false;
+        if e.abs() > tol1 {
+            let r = (x - w) * (fx - fv);
+            let mut q = (x - v) * (fx - fw);
+            let mut p = (x - v) * q - (x - w) * r;
+            q = 2.0 * (q - r);
+            if q > 0.0 {
+                p = -p;
+            } else {
+                q = -q;
+            }
+            let e_prev = e;
+            e = d;
+            if p.abs() < (0.5 * q * e_prev).abs() && p > q * (a - x) && p < q * (b - x) {
+                d = p / q;
+                let u = x + d;
+                if u - a < tol2 || b - u < tol2 {
+                    d = if x < m { tol1 } else { -tol1 };
+                }
+                parabolic = true;
+            }
+        }
+        if !parabolic {
+            e = if x < m { b - x } else { a - x };
+            d = golden * e;
+        }
+        let u = if d.abs() >= tol1 {
+            x + d
+        } else if d > 0.0 {
+            x + tol1
+        } else {
+            x - tol1
+        };
+        let fu = -f(u);
+        if fu <= fx {
+            if u < x {
+                b = x;
+            } else {
+                a = x;
+            }
+            (v, fv) = (w, fw);
+            (w, fw) = (x, fx);
+            (x, fx) = (u, fu);
+        } else {
+            if u < x {
+                a = u;
+            } else {
+                b = u;
+            }
+            if fu <= fw || w == x {
+                (v, fv) = (w, fw);
+                (w, fw) = (u, fu);
+            } else if fu <= fv || v == x || v == w {
+                (v, fv) = (u, fu);
+            }
+        }
+    }
+    Err(CnvErrors::NonConvergence {
+        what,
+        iterations: max_iter,
+    })
+}
 
 /// Safeguarded Newton for the maximum of a concave function on `[lo, hi]`.
 ///
@@ -103,6 +219,23 @@ mod tests {
         assert_eq!(x, 10.0);
         let x = maximise_concave_1d(quad(-3.0), 0.1, 10.0, 1.0, 1e-12, 50, "q").unwrap();
         assert_eq!(x, 0.1);
+    }
+
+    #[test]
+    fn test_maximise_1d_interior_and_bound() {
+        let (x, fx) = maximise_1d(
+            |x| -(x - 0.3).powi(4) - (x - 0.3).powi(2),
+            0.001,
+            0.499,
+            1e-10,
+            200,
+            "q",
+        )
+        .unwrap();
+        assert_relative_eq!(x, 0.3, epsilon = 1e-6);
+        assert_relative_eq!(fx, 0.0, epsilon = 1e-12);
+        let (x, _) = maximise_1d(|x| -x, 0.001, 0.499, 1e-10, 200, "lin").unwrap();
+        assert_relative_eq!(x, 0.001, epsilon = 1e-8);
     }
 
     #[test]

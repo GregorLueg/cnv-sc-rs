@@ -161,7 +161,7 @@ fn gh_table() -> &'static GhTable {
 ///
 /// `lgamma(x + 1)`. Absolute error below 1e-13 for every `u32`.
 #[inline]
-fn ln_factorial(x: u32) -> f64 {
+pub(crate) fn ln_factorial(x: u32) -> f64 {
     static TABLE: OnceLock<[f64; LN_FACT_TABLE]> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
         let mut t = [0.0; LN_FACT_TABLE];
