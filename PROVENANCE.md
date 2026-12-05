@@ -34,9 +34,13 @@ worktree and a subagent. numbat imports scistreer, so the R oracle in
 `reference/` does not install numbat. It `source()`s the specific MIT R files
 it needs from the numbat checkout instead.
 
-Tier 2 (clone phylogeny) will be written from the paper only: Gao et al.,
-*Bioinformatics* 36(3):742 (2020). One session transcribes the maths into a
-spec, and a different session implements from that spec, as in bonsai-rs.
+Tier 2 (clone phylogeny) will be written from papers only. scistreer
+implements ScisTree: Wu, *Accurate and efficient cell lineage tree inference
+from noisy single cell data: the maximum likelihood perfect phylogeny
+approach*, Bioinformatics 36(3):742-750 (2020), doi:10.1093/bioinformatics/btz676.
+Which method tier 2 follows is still open. One session transcribes the
+maths into a spec, and a different session implements from that spec, as in
+bonsai-rs.
 
 Pretraining caveat: scistreer is public, so it may be in a model's training
 data. The answer is the same as for a human who once saw the code. The
