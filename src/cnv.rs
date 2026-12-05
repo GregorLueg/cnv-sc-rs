@@ -632,14 +632,15 @@ pub fn run_cnv<T: CnvFloat, A: AlleleBlocks>(
     let lp = params.hmm.logphi_min;
     let min_llr = params.consensus.min_llr;
     let first = segs_consensus(&segs, &genome, &params.consensus)?;
-    let ul = use_loh(&first);
+    // numbat's group retest never passes `use_loh` (N/R/main.R:340), so its
+    // default FALSE applies; only the leaf retest uses the bp rule (SPEC 6.6).
     let mut retested = Vec::new();
     for (i, b) in bulks.iter().enumerate() {
         retested.extend(retest_consensus(
             &b.genes(),
             i as u32,
             &first,
-            ul,
+            false,
             lp,
             min_llr,
         )?);
@@ -1133,8 +1134,8 @@ fn run_joint<T: CnvFloat, C: CellBlocks, A: AlleleBlocks>(
 /// 8. Entropy of the joint `p_cnv`, confident segments, clone posterior
 ///    over the leaf genotypes (12.10).
 ///
-/// The retests on consensus use the bp `use_loh` rule of SPEC 6.6 for all
-/// bulks, as tier 0 does.
+/// The group retest on consensus runs with `use_loh = false`, the leaf retest
+/// with the bp rule (SPEC 6.6), as numbat.
 ///
 /// ### Params
 ///
@@ -1227,13 +1228,14 @@ fn joint_pass<T: CnvFloat, C: CellBlocks, A: AlleleBlocks>(
     let genome = ctx.axis.genome();
     let min_llr = params.consensus.min_llr;
     let first = segs_consensus(&segs, &genome, &params.consensus)?;
-    let ul = use_loh(&first);
+    // Group retest with `use_loh = FALSE`, as numbat (N/R/main.R:340).
     let retested: Vec<Vec<Segment>> = joints
         .iter()
         .zip(&paths)
         .enumerate()
         .map(|(i, (j, (path, _)))| {
-            retest_consensus_joint(j, path, i as u32, &first, ul, &params.hmm, min_llr).map(|r| r.0)
+            retest_consensus_joint(j, path, i as u32, &first, false, &params.hmm, min_llr)
+                .map(|r| r.0)
         })
         .collect::<Result<_, _>>()?;
     let mut consensus = segs_consensus(&retested.concat(), &genome, &params.consensus)?;

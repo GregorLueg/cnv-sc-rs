@@ -312,7 +312,11 @@ could never fire.
 
 ### 6.6 Retest on consensus (`retest_bulks`, N/R/main.R:1622-1673)
 
-`use_loh` is true if the total bp of `neu` segments is < 1.5e8. Re-fit the
+`use_loh` depends on which bulks are retested. The group bulks (after the
+first consensus) run with `use_loh = FALSE`: `retest_bulks` defaults to
+FALSE and N/R/main.R:340 does not pass it. The leaf bulks (after the second
+consensus) pass `use_loh = NULL` (N/R/main.R:413), so `use_loh` is true if
+the total bp of the consensus's `neu` segments is < 1.5e8. Re-fit the
 baseline on diploid genes (6.1) per bulk, run 6.4 on each consensus segment
 per bulk, set `LLR` NA to 0, and set `cnv_state = neu` if `LLR < min_LLR`.
 
@@ -465,6 +469,7 @@ Defaults (N/R/main.R:68-77):
 | D12 | a SNP maps to the first overlapping gene in genomic order | numbat takes the alphabetically first (N/R/diagnostics.R:163-203) |
 | D13 | iteration 2 regroups cells by the clone posterior argmax (12.10) | numbat regroups by clades of the scistreer tree |
 | D14 | maximal cliques in 12.5 are ordered by their sorted member lists | numbat inherits igraph's order; only matters on exact ties |
+| D15 | bulks with no allele data stay in as expression-only joint sequences | numbat drops them in `run_group_hmms` (N/R/main.R:805); keeping them costs nothing and real allele data always reach every bulk |
 
 ## 12. Tier 1: alleles
 

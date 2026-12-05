@@ -597,18 +597,24 @@ No numbat oracle: numbat imports scistreer, so it is never installed
 sweeps, search total, graph and simplify, clone posterior, peak memory;
 1 thread and all threads. Stage split first, then any optimisation.
 
-## 9. Open questions for the owner
+## 9. Decisions and open questions
 
-1. **Up-move into the root (DT4).** numbat's code allows it, its docstring
-   says the normal clone is always kept. Forbid (proposed) or port as is?
-2. **Restarts.** Default `n_restarts = 0` and greedy seed only, or also climb
-   from the star tree and keep the best? Doubles the search time; benefit
-   unmeasured.
-3. **Gate thresholds** for compression (5.5): ARI and placement within 0.01,
-   at least 2x faster end to end. Acceptable?
-4. **Simulation noise** (8.1): calibrate `mu`, `sigma` on a real numbat-style
-   run of ours, or fix them by hand?
-5. **RNG:** which seeded generator, if the crate has none yet.
+Decided by the owner, 2026-12-05:
+
+1. **Up-move into the root (DT4):** forbidden. The normal clone is always
+   kept; the tumour/normal call depends on it.
+2. **Restarts:** `n_restarts = 0` by default, a parameter. Revisit with
+   synthetic and real data.
+3. **Gate thresholds** for compression (5.5): clone ARI and mutation
+   placement within 0.01 of the uncompressed run, at least 2x faster end to
+   end, and peak memory reported.
+4. **Simulation noise** (8.1): set by hand for now, calibrated once a real
+   allele run exists (tier 1 M3).
+5. **RNG:** reuse the seeded generator a sibling crate (bonsai-rs, milk-rs)
+   already depends on; no new crate. Check which before implementing.
+
+Still open:
+
 6. **igraph in the oracle library.** igraph and tidygraph are needed to run
    numbat's glue; igraph is GPL-2+. Running it to produce fixtures is not
    reading it, but PROVENANCE should say so. OK to install into
