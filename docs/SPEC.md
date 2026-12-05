@@ -1,8 +1,10 @@
-# SPEC: tier 0, expression-only CNV
+# SPEC: tier 0 (expression) and tier 1 (alleles)
 
-The implementation source for tier 0. Transcribed from numbat @ `b444f3c`
-(1.5.2, `~/repos/others/numbat`, MIT) and hahmmr (`~/repos/others/hahmmr`,
-MIT). `N/` and `H/` prefix their paths. Code cites sections as `SPEC 4.3`.
+The implementation source for tiers 0 and 1. Transcribed from numbat @
+`b444f3c` (1.5.2, `~/repos/others/numbat`, MIT) and hahmmr v1.0.0
+(`kharchenkolab/hahmmr` @ `02103dd`, MIT). `N/` and `H/` prefix their paths.
+Section 12 is tier 1; sections 1-10 are tier 0 and still hold when no allele
+data is given. Code cites sections as `SPEC 4.3`.
 Where we deviate from numbat on purpose, the section says so and section 11
 lists every deviation.
 
@@ -450,10 +452,264 @@ Defaults (N/R/main.R:68-77):
 | D2 | bins instead of the full gene matrix | memory: 1M x 10k f32 is 40 GB |
 | D3 | all-NA chromosome becomes `neu`, not an error | robustness |
 | D4 | expression-only retest runs | numbat's `exp_only` marks every segment neu |
-| D5 | loh/bamp/bdel folded into neu/amp/del | not identifiable without alleles |
+| D5 | loh/bamp/bdel folded into neu/amp/del (tier 0 only) | not identifiable without alleles |
 | D6 | kNN Ward via bonsai-rs on bins | exact Ward is O(C^2) memory |
-| D7 | 0.05 prior floor is final | no joint step in tier 0 |
-| D8 | clone posterior over leaf genotypes | numbat needs the scistreer tree |
+| D7 | 0.05 prior floor is final (tier 0 only; tier 1 has numbat's joint step, 12.9) | no joint step in tier 0 |
+| D8 | clone posterior over leaf genotypes, with the allele term in tier 1 | numbat needs the scistreer tree |
 | D9 | no `1e-15` floor on the PLN density | log-space quadrature never underflows; hahmmr's floor only catches `p == 0` |
-| D10 | consensus overlap on global gene indices | numbat's per-bulk `snp_index` differs between bulks |
+| D10 | consensus overlap on global gene indices; in tier 1 on global position indices of the merged gene and SNP sequence (12.3) | numbat's per-bulk `snp_index` differs between bulks |
 | D11 | IGH, IGK, IGL, TRA/TRD, TRB, TRG loci excluded with MHC | numbat's refGene GTF has no IG genes there; with a full annotation, plasma and T cell receptor expression is called as CNV against a pooled reference (GSE148673 ATC2: 0.175 to 0.978 agreement) |
+| D12 | a SNP maps to the first overlapping gene in genomic order | numbat takes the alphabetically first (N/R/diagnostics.R:163-203) |
+| D13 | iteration 2 regroups cells by the clone posterior argmax (12.10) | numbat regroups by clades of the scistreer tree |
+| D14 | maximal cliques in 12.5 are ordered by their sorted member lists | numbat inherits igraph's order; only matters on exact ties |
+
+## 12. Tier 1: alleles
+
+Everything in 1-10 still runs. This section adds the allele terms and says
+which tier 0 steps change. Allele counts never enter smoothing, bins or the
+cell hierarchy: numbat clusters on expression only (N/R/main.R:213-276).
+
+### 12.1 Inputs
+
+- `SnpTable`, one row per SNP: `chrom: u32`, `pos: u64`, `cm: f64`
+  (genetic map position), `alt_on_hap1: bool` (`GT == '1|0'`).
+- Allele counts: cells x SNPs CSR, one index stream and two value arrays,
+  `ad` (alt count) and `dp` (total). Same cell axis as the expression
+  counts.
+
+The caller hands over het SNPs only, phased, OTH filter applied. That is
+numbat's `genotype` and `preprocess_allele` (N/R/genotyping.R:11-290) plus
+Eagle2, and it lives upstream (bixverse). numbat's `cM` is the map value at
+the left end of the containing interval, no interpolation
+(N/R/genotyping.R:251-279); the crate takes `cm` as given.
+
+The crate itself:
+1. Drops SNPs with non-finite `cm` (N/R/utils.R:219).
+2. Drops SNPs inside any exclusion interval. numbat drops MHC by position
+   (N/R/utils.R:280); we reuse the intervals of SPEC 1.
+3. Maps each SNP to a gene by point overlap `start <= pos <= end` against
+   the annotated genes, first in genomic order (**Deviation D12**). No
+   overlap, no gene.
+
+### 12.2 Allele pseudobulk (`get_allele_bulk`, N/R/utils.R:216-245)
+
+Per group:
+1. `AD_s = sum_c ad_cs`, `DP_s = sum_c dp_cs` over the group's cells. SNPs
+   with `DP_s == 0` don't exist for this bulk (numbat aggregates a long
+   table of nonzero rows).
+2. Keep `DP_s >= min_depth` (default 0).
+3. `pAD_s = AD_s` if `alt_on_hap1`, else `DP_s - AD_s`; `pBAF = pAD / DP`.
+   Phasing is linear, so per-cell `pAD` summed gives the same number.
+4. Per chromosome, in position order: drop the chromosome if it has <= 1
+   SNP. `d_s = cm_s - cm_{s-1}` over this bulk's SNPs, NA for the first.
+5. `p_s = switch_prob_cm(d_s)` (N/R/utils.R:463-475):
+   `p = max((1 - exp(-2 nu d)) / 2, 1e-10)`; `p = 0` if `d` is NA or
+   `nu == 0`. Default `nu = 1`.
+
+### 12.3 Joint sequence (`combine_bulk`, N/R/utils.R:264-307; `get_bulk`, :347-401)
+
+Positions per bulk and chromosome, sorted by position:
+- one per SNP of 12.2, at `pos`;
+- one per expressed gene of 7.2 with no SNP in this bulk, at `gene_start`.
+
+A SNP whose gene is not among the bulk's expressed genes (7.2 filters) gets
+no gene. A gene with several SNPs carries its expression term on its first
+SNP by position; the others are allele-only. Gene-only positions have
+`p_s = 0`. A SNP keeps the `p_s` of 12.2, so genes between two SNPs don't
+change it. Positions whose gene has `lambda == 0` are dropped
+(N/R/utils.R:386).
+
+Each position `i` has an optional expression observation `(Y_i, lambda_i)`
+and an optional allele observation `(pAD_i, DP_i)`.
+
+Consensus overlap (6.5) runs on a global position index: all positions of
+all bulks merged in genomic order (**Deviation D10**).
+
+### 12.4 Beta-binomial (H/src/bbinom.cpp:61-99)
+
+`ln BB(k; n, a, b) = ln C(n, k) + ln B(k + a, n - k + b) - ln B(a, b)`,
+`-inf` for `k > n`. Written from this formula: hahmmr's file is adapted
+from extraDistr (GPL-2). `gamma` is fixed, default 20; numbat never fits it
+in the pipeline (`fit_gamma`, N/R/utils.R:1363, has no caller).
+
+### 12.5 Common diploid (`find_common_diploid`, N/R/utils.R:1114-1338)
+
+Replaces 6.1's "every gene is diploid" in the first pass. Runs on all group
+bulks of 7.1 together (`common_diploid = TRUE`, N/R/main.R:820) with
+`t = 1e-5`, `theta_min = 0.08`, `min_genes = 10`, `fc_min = 2^0.25`,
+`alpha = 1e-4`.
+
+1. Per bulk and chromosome, the 5-state allele HMM by Viterbi
+   (`run_allele_hmm_s5`, H/R/hahmmr.R:220-275). States `neu`,
+   `theta_1_up/down` (`theta = theta_min`), `theta_2_up/down`
+   (`theta = 0.4`). Emission
+   `ln BB(pAD; DP, gamma (0.5 + theta), gamma (0.5 - theta))`, `theta`
+   negated for `_down`, 0 at positions without allele data. Prior uniform
+   1/5. Transition into position `i`, `p = p_s(i)`:
+
+   | from \ to | neu | 1_up | 1_down | 2_up | 2_down |
+   |---|---|---|---|---|---|
+   | neu | 1-t | t/4 | t/4 | t/4 | t/4 |
+   | 1_up | t/2 | (1-t)(1-p) | (1-t)p | t/4 | t/4 |
+   | 1_down | t/2 | (1-t)p | (1-t)(1-p) | t/4 | t/4 |
+   | 2_up | t/2 | t/4 | t/4 | (1-t)(1-p) | (1-t)p |
+   | 2_down | t/2 | t/4 | t/4 | (1-t)p | (1-t)(1-p) |
+
+2. `cnv_state` strips `_up`/`_down`, then `annot_segs`, `smooth_segs`
+   (`min_genes`), `annot_segs` as 6.2-6.3.
+3. Non-neu segments of all bulks are unioned into intervals on position.
+   Neutral runs (min to max position of each `neu` segment) are unioned
+   too, and `fill_neu_segs` (6.5 step 3) builds one partition. Each bulk's
+   positions are assigned to its segments.
+4. Balanced candidates: partition segments that are `neu` in a bulk, kept
+   if in some bulk they hold more than 50 SNPs with `DP >= 5` and more than
+   50 positions with a gene.
+5. No candidate: every segment is diploid. One candidate: it is diploid.
+   Otherwise:
+   - Per bulk and pair `(i, j)` of candidates: Welch two-sample t-test of
+     `lnFC = ln(lambda_obs / lambda_ref)` over the genes of `i` versus `j`,
+     non-NA only; `p = 1` if either side has <= 1 gene
+     (N/R/utils.R:1788-1794).
+   - Combine over bulks as `p = n_bulks * min_k(p_(k) / k)`, Simes as
+     numbat writes it, not clamped (N/R/utils.R:1782-1784). Then Holm
+     (`p.adjust` default) over pairs.
+   - Graph on candidates with an edge where `q > alpha`. Maximal cliques
+     (**Deviation D14** for their order).
+   - `FC[b, k]` = mean `lnFC` of bulk `b` over the genes in clique `k`.
+     Per bulk, the clique with the lowest `FC`; the most frequent of those
+     (all tied modes); among them the one with the lowest `min_b FC[b, k]`.
+     That is the diploid clique `k*`.
+   - `fc_max = exp(max_{b,k} (FC[b, k] - FC[b, k*]))`. If `fc_max > fc_min`
+     the diploid segments are the members of `k*`, otherwise all
+     candidates.
+6. A position is diploid if its partition segment is.
+
+numbat's clonal-LOH mask (`loh`, `call_clonal_loh`) is out of scope.
+
+### 12.6 Joint HMM (`run_joint_hmm_s15`, H/R/hahmmr.R:555-668)
+
+States, weights and prior as 5.1 and 5.3. Each state also has an allele
+level `a_m`: 0.5 for `neu`, `bamp`, `bdel`; `0.5 + theta_min` for the
+`_up` and `0.5 - theta_min` for the `_down` of `del_1`, `loh_1`, `amp_1`;
+0.9 and 0.1 for `del_2`, `loh_2`, `amp_2`. Five distinct allele columns.
+
+Emission at position `i`, state `m` (H/R/hahmmr.R:487-521):
+`e_i(m) = ln BB(pAD_i; DP_i, gamma a_m, gamma (1 - a_m)) + ln PLN(Y_i; mu + ln(phi_m d lambda_i), sigma)`,
+each term 0 when its observation is absent.
+
+Transition into position `i` (H/R/hahmmr.R:704-728), `p = p_s(i)`:
+- same CN label, both unphased: `1 - t`;
+- same CN label, same phase: `(1 - t)(1 - p)`;
+- same CN label, opposite phase: `(1 - t) p`;
+- different CN label: as 5.2, independent of `p`.
+
+Only the same-label phased pairs depend on `p`. Viterbi as 5.5, per
+chromosome. With no allele data anywhere this reduces exactly to 5.
+
+The baseline fit (6.1) uses `diploid` from 12.5 in the first pass and from
+6.6 in the retest pass.
+
+### 12.7 Two-state allele HMM (N/R/hmm.R:14-61; H/src/hmm.cpp:40-148)
+
+Over a segment's SNPs in order: states `up`, `down`, prior `(0.5, 0.5)`,
+`A_i = [[1-p, p], [p, 1-p]]` with `p = p_s(i)`, emission
+`ln BB(pAD; DP, gamma (0.5 + theta), gamma (0.5 - theta))` for `up` and
+the swap for `down`.
+- `L(theta)`: forward loglikelihood, exact.
+- `P(up at s)`: standard forward-backward posterior. NA for a single SNP.
+
+### 12.8 Retest with alleles (`retest_cnv`, N/R/utils.R:691-788)
+
+Replaces 6.4, and with it D4 and D5, when allele data exist. Per non-neu
+segment:
+1. Haplotype of each SNP from the Viterbi phase: `major` if the state is
+   `_up`, `minor` if `_down`, else `major` iff `pBAF > 0.5`
+   (`annot_theta_roll`, N/R/utils.R:835-865). `major_count = pAD` if major,
+   else `DP - pAD`; `minor_count = DP - major_count`.
+2. `theta_hat = sum major / (sum major + sum minor) - 0.5`.
+3. `approx_theta_post` (N/R/utils.R:1450-1479): with <= 10 SNPs,
+   `theta_mle = 0`, `theta_sigma = 0`. Otherwise maximise `L(theta)` (12.7)
+   on `[0.001, 0.499]` from `theta_hat`; `theta_sigma = sqrt(1 / H)` with
+   `H = -L''(theta_mle)`, non-finite gives 0. numbat's `H` is `optim`'s
+   finite-difference Hessian, so parity is on `theta_mle` and
+   `theta_sigma` to a tolerance stated in the test.
+4. `phi_mle`, `phi_sigma` as 4.5.
+5. `R(l, u)` as 6.4, including the `1` when `sigma = 0`
+   (N/R/utils.R:1814-1819):
+   - `L_y_n = R(0, theta_min)`, `L_y_d = R(theta_min, 0.499)`,
+     `L_y_a = R(theta_min, 0.375)` on `(theta_mle, theta_sigma)`;
+   - `L_x_n`, `L_x_d`, `L_x_a` as 6.4 on `(phi_mle, phi_sigma)`.
+6. Prior `G = {11: .5, 20: .1, 10: .1, 21: .05, 31: .05, 22: .1, 00: .1}`:
+   - `Z_cnv = LSE(ln G20 + L_x_n + L_y_d, ln G10 + L_x_d + L_y_d, ln G21 + L_x_a + L_y_a, ln G31 + L_x_a + L_y_a, ln G22 + L_x_a + L_y_n, ln G00 + L_x_d + L_y_n)`
+   - `Z_n = ln G11 + L_x_n + L_y_n`, `Z = LSE(Z_n, Z_cnv)`, `logBF = Z_cnv - Z_n`
+   - `p_neu = exp(Z_n - Z)`. Conditional on CNV:
+     `p_loh = exp(ln G20 + L_x_n + L_y_d - Z_cnv)`,
+     `p_amp = exp(ln(G21 + G31) + L_x_a + L_y_a - Z_cnv)`,
+     `p_del = exp(ln G10 + L_x_d + L_y_d - Z_cnv)`,
+     `p_bamp = exp(ln G22 + L_x_a + L_y_n - Z_cnv)`,
+     `p_bdel = exp(ln G00 + L_x_d + L_y_n - Z_cnv)`. NA becomes 0.
+7. `LLR_x` as 6.4. `LLR_y = L(theta_mle) - sum ln BB(pAD; DP, gamma/2, gamma/2)`,
+   0 with <= 1 SNP (`calc_allele_LLR`, N/R/utils.R:1652-1659).
+   **`LLR = logBF`**: numbat overwrites `LLR_x + LLR_y` (:770-771). The
+   consensus (6.5 step 2) still picks the winning bulk by
+   `max(LLR_x + LLR_y)` (N/R/main.R:1162).
+8. `cnv_state_post` = argmax over `(loh, amp, del, bamp, bdel)`, first on
+   ties; `neu` if `p_neu >= 0.5`. No folding.
+9. `classify_alleles` (N/R/utils.R:794-829): for segments with
+   `cnv_state_post != neu` and > 1 SNP, `P(up)` from 12.7 at `theta_mle`
+   with `gamma = 20` (hard-coded in numbat). `haplo_post` is `major` iff
+   `(P(up) >= 0.5) == alt_on_hap1`: it says whether the **alt** allele
+   sits on the major haplotype.
+
+The retest on consensus (6.6) runs 12.8 per bulk and consensus segment,
+with step 1 using the bulk's Viterbi phases from its own HMM run.
+
+### 12.9 Per-cell allele and joint posteriors (N/R/main.R:1451-1613)
+
+Haplotypes: for each non-neu consensus segment, `haplo_post` of its SNPs
+from the bulk that won the segment in the second consensus (6.5 after
+6.6). Only that bulk's SNPs.
+
+Per cell `c`, over SNPs with a `haplo_post` (`get_allele_post`):
+1. `major = ad` if `haplo_post == major`, else `dp - ad`.
+2. Within `(cell, chromosome)`, in position order over these SNPs, drop a
+   SNP if it is <= 250 bp from the previous one in this list, kept or not
+   (N/R/main.R:1500-1507).
+3. Per segment: `M = sum major`, `N = sum dp`. Binomial loglikelihoods
+   `l11 = l22 = l00 = ln Bin(M; N, 0.5)`, `l10 = l20 = ln Bin(M; N, 0.9)`,
+   `l21 = ln Bin(M; N, 0.66)`, `l31 = ln Bin(M; N, 0.75)`.
+4. `compute_posterior` (8.6 formulas) with the segment priors and **no**
+   0.05 floor.
+
+Joint (`get_joint_post`): per `(cell, segment, state)`,
+`l = l_x + l_y` with a missing side as 0, `l_x` from 8.4.
+`compute_posterior` with the unfloored priors gives the final `p_*`,
+`Z_cnv`, `Z_n`, `logBF`, `p_cnv`. Also `p_cnv_x = logistic(logBF_x)` and
+`p_cnv_y = logistic(logBF_y)`. Segment entropy (8.7) runs on the joint
+`p_cnv` (N/R/main.R:465-470). Multi-state expansion as 8.8.
+
+### 12.10 Clone posterior and iteration
+
+As 9, with `l(c, k) = l_x(c, k) + l_y(c, k)`. Each side is summed as in 9
+step 4, from the expression `Z_cnv`/`Z_n` (8, floored) and the allele
+`Z_cnv`/`Z_n` (12.9) respectively (N/R/main.R:1061-1090). Also `p_x`,
+`p_y` from each side alone, and `p_cnv`, `p_cnv_x`, `p_cnv_y` summed over
+the tumour genotypes.
+
+Iteration (**Deviation D13**): with `max_iter = 2`, the second pass
+replaces the 7.1 groups by all cells plus one group per genotype of 9 step
+2, holding the cells whose argmax is that genotype, kept if
+`size > min_cells`. It reruns 7.2 to 12.10. numbat's final clone pass
+(N/R/main.R:623-656) runs with `common_diploid = FALSE`.
+
+### 12.11 Parameters
+
+| param | default | source |
+|---|---|---|
+| `gamma` | 20 | N/R/main.R:70 |
+| `nu` | 1 | N/R/main.R:71 |
+| `alpha` | 1e-4 | N/R/main.R:71 |
+| `min_depth` | 0 | N/R/main.R:72 |
+| `common_diploid` | true | N/R/main.R:72 |
+| `max_iter` | 2 | N/R/main.R:70 |
+| `theta_min` | 0.08 | N/R/utils.R:504 |

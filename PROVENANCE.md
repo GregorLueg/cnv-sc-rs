@@ -8,11 +8,20 @@ on this crate.
 | source | licence | used for |
 |---|---|---|
 | numbat @ `b444f3c` (1.5.2), Teng Gao et al. | MIT, [LICENSES/numbat.md](LICENSES/numbat.md) | tier 0 pipeline, smoothing, reference handling, retest, consensus, per-cell posteriors |
-| hahmmr (local checkout, 2023), hahmmr authors | MIT, [LICENSES/hahmmr.md](LICENSES/hahmmr.md) | Poisson-lognormal density and fit, 15-state HMM, Viterbi |
+| hahmmr v1.0.0 (`kharchenkolab/hahmmr` @ `02103dd`), hahmmr authors | MIT, [LICENSES/hahmmr.md](LICENSES/hahmmr.md) | Poisson-lognormal density and fit, 15-state joint HMM, 5- and 2-state allele HMMs, Viterbi, forward-backward |
 | Gao et al., *Haplotype-aware analysis of somatic copy number variations from single-cell transcriptomes*, Nature Biotechnology 41, 417-426 (2023) | paper | model background |
 
 Both packages are MIT, so this crate ports them directly. [docs/SPEC.md](docs/SPEC.md)
 cites file and line for each piece. Deviations are listed in SPEC section 11.
+
+## Formulae marked as taken from GPL packages
+
+A few helpers inside the MIT code say in a comment that they come from a
+GPL package: hahmmr's beta-binomial (`src/bbinom.cpp`, from extraDistr),
+hahmmr's `logSumExp` (`src/hmm.cpp`, from seqHMM) and numbat's `log1mexp`
+(`R/utils.R`, from VGAM). Each is a textbook formula. We write them from the
+maths (SPEC 12.4 for the beta-binomial), not from those files, and never
+open the GPL packages.
 
 ## scistreer: off limits
 
